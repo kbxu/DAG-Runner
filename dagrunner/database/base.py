@@ -589,6 +589,7 @@ _ENSURE_COLUMNS: tuple[tuple[str, str, str, str], ...] = (
     ("users", "enabled", "INTEGER NOT NULL DEFAULT 1", "INT NOT NULL DEFAULT 1"),
     ("users", "last_login_time", "TEXT", "VARCHAR(64)"),
     ("workflow_runs", "trigger_user", "TEXT", "VARCHAR(255)"),
+    ("satellites", "branch_info", "TEXT NOT NULL DEFAULT ''", "VARCHAR(4000) NOT NULL DEFAULT ''"),
 )
 
 # (table, timestamp columns, primary-key columns) for timestamp normalization.
@@ -737,14 +738,47 @@ class BaseStateDatabase:
                     )
 
     def _ensure_columns(self, connection: Any) -> None:
+        table_cols_cache: dict[str, set[str]] = {}
+
+        def get_cols(table_name: str) -> set[str]:
+            cols = table_cols_cache.get(table_name)
+            if cols is None:
+                cols = self._table_columns(connection, table_name)
+                table_cols_cache[table_name] = cols
+            return cols
+
         for table, column, sqlite_definition, mysql_definition in _ENSURE_COLUMNS:
             definition = (
                 sqlite_definition if self.dialect == "sqlite" else mysql_definition
             )
-            if column not in self._table_columns(connection, table):
+            cols = get_cols(table)
+            if column not in cols:
                 connection.execute(
                     f"ALTER TABLE {table} ADD COLUMN {column} {definition}"
                 )
+                cols.add(column)
+
+        # Also backfill any nullable or defaulted columns declared in SCHEMA
+        # that an older database may be missing.
+        for spec in SCHEMA:
+            cols = get_cols(spec.name)
+            for col in spec.columns:
+                if col.name in cols or col.auto_increment or col.unique:
+                    continue
+                if col.not_null and col.default is None:
+                    continue
+                col_type = (
+                    col.sqlite_type if self.dialect == "sqlite" else col.mysql_type
+                )
+                parts = [col_type]
+                if col.not_null:
+                    parts.append("NOT NULL")
+                if col.default is not None:
+                    parts.append(f"DEFAULT {col.default}")
+                connection.execute(
+                    f"ALTER TABLE {spec.name} ADD COLUMN {col.name} {' '.join(parts)}"
+                )
+                cols.add(col.name)
 
     def _migrate_user_workflow_permissions(self, connection: Any) -> None:
         """旧版 permission 列带 CHECK 约束且长度不足，重建表以支持独立权限组合。"""

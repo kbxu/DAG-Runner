@@ -134,6 +134,47 @@ class DatabaseBackendTests(unittest.TestCase):
         self.assertIn("ON DUPLICATE KEY UPDATE", str(recorded["sql"]))
         self.assertIn("VALUES(password_hash)", str(recorded["sql"]))
 
+    def test_sqlite_auto_adds_missing_branch_info_column(self) -> None:
+        import sqlite3
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "legacy.db"
+            conn = sqlite3.connect(db_path)
+            conn.execute(
+                """CREATE TABLE satellites (
+                    alias TEXT NOT NULL PRIMARY KEY,
+                    name TEXT NOT NULL DEFAULT '',
+                    mode TEXT NOT NULL DEFAULT 'auto',
+                    url TEXT NOT NULL DEFAULT '',
+                    token TEXT NOT NULL,
+                    host_key_policy TEXT NOT NULL DEFAULT 'accept-new',
+                    cert_fingerprint TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'offline',
+                    last_seen TEXT,
+                    last_error TEXT,
+                    platform TEXT NOT NULL DEFAULT '',
+                    hostname TEXT NOT NULL DEFAULT '',
+                    agent_version TEXT NOT NULL DEFAULT '',
+                    created_time TEXT NOT NULL,
+                    updated_time TEXT NOT NULL
+                )"""
+            )
+            conn.execute(
+                """INSERT INTO satellites (alias, token, created_time, updated_time)
+                   VALUES ('sat-01', 'tok', '2026-01-01 00:00:00', '2026-01-01 00:00:00')"""
+            )
+            conn.commit()
+            conn.close()
+
+            database = create_state_database(str(db_path))
+            database.set_satellite_status(
+                "sat-01", "online", branch_info='{"available": true}'
+            )
+            sat = database.get_satellite("sat-01")
+            self.assertIsNotNone(sat)
+            self.assertEqual(sat.branch_info, '{"available": true}')
+
 
 if __name__ == "__main__":
     unittest.main()
