@@ -951,7 +951,10 @@ select.ui-select.tf-task-runner { height: 30px; min-height: 30px; margin-top: 0;
 .tf-grid2 > label.switch { justify-self: start; display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 9px; border: 1px solid #e4e7ec; border-radius: 6px; background: #f8fafc; font-size: 11.5px; font-weight: 600; color: #344054; cursor: pointer; box-sizing: border-box; }
 .tf-grid2 > label.switch input { accent-color: var(--teal); cursor: pointer; }
 .tf-block { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.tf-block.tf-dep-block { width: var(--tf-field-w); max-width: 100%; }
+.tf-dep-timeout-grid { display: grid; grid-template-columns: minmax(0, 1fr) var(--tf-runner-w); gap: 8px var(--tf-col-gap); align-items: start; }
+.tf-dep-timeout-grid > .tf-block.tf-dep-block { width: 100%; }
+.tf-task-timeout-col { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.tf-timeout-input { width: 100%; max-width: 100%; height: 30px; margin-top: 0; padding: 4px 8px; font-size: 12px; border-radius: 6px; box-sizing: border-box; }
 .tf-body .subhead { display: flex; align-items: center; gap: 5px; color: #475467; font-size: 11px; font-weight: 700; }
 .tf-body .subhead .note { margin-left: auto; font-weight: 500; color: #667085; }
 .branch-dot { width: 7px; height: 7px; border-radius: 99px; flex: 0 0 auto; }
@@ -993,6 +996,9 @@ select.ui-select.tf-task-runner { height: 30px; min-height: 30px; margin-top: 0;
 .schedule-empty-row .button { padding: 3px 9px; font-size: 11.5px; }
 .task-form-panel .schedule-row.schedule-tz { margin-bottom: 0; }
 .task-form-panel .schedule-row.schedule-tz input { flex: 0 0 128px; width: 128px; max-width: none; }
+.task-form-panel .schedule-row.schedule-timeout { margin-bottom: 0; }
+.task-form-panel .schedule-row.schedule-timeout .schedule-label { flex: 0 0 auto; width: auto; white-space: nowrap; }
+.task-form-panel .schedule-row.schedule-timeout input { flex: 0 0 84px; width: 84px; max-width: none; }
 /* 只读表单（工作流查看） */
 .tf-ro-block { display: flex; gap: 8px; padding: 3px 0; font-size: 12px; }
 .tf-ro-label { flex: 0 0 72px; color: var(--muted); font-weight: 650; }
@@ -1006,7 +1012,7 @@ select.ui-select.tf-task-runner { height: 30px; min-height: 30px; margin-top: 0;
 .tf-task.tf-has-error { border-left-color: #dc2626; }
 .tf-task.tf-has-error > summary { background: #fef2f2; }
 @media (max-width: 760px) {
-  .tf-setup-grid, .tf-branch-grid, .tf-title-runner-grid { grid-template-columns: minmax(0, 1fr); }
+  .tf-setup-grid, .tf-branch-grid, .tf-title-runner-grid, .tf-dep-timeout-grid { grid-template-columns: minmax(0, 1fr); }
   .tf-body { --tf-field-w: 100%; }
 }
 

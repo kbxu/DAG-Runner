@@ -135,6 +135,41 @@ class WorkflowEditorDraftPreviewTests(unittest.TestCase):
         self.assertEqual(len(draft["tasks"]), 1)
         self.assertEqual(draft["tasks"][0]["name"], "t_a")
 
+    def test_timeout_roundtrip_and_zero(self) -> None:
+        from dagrunner.tools.workflow_editor import build_model
+        from dagrunner.workflow import Workflow
+
+        initial = build_model(BASE_YAML)
+        self.assertEqual(initial["timeout"], 0)
+        self.assertEqual(initial["tasks"][0]["timeout"], 0)
+
+        initial["timeout"] = 3600
+        initial["tasks"][0]["timeout"] = 120
+        merged = merge_model(BASE_YAML, initial, validate=True)
+        wf = Workflow.from_yaml(merged, name_override="wf_timeout")
+        self.assertEqual(wf.timeout, 3600)
+        self.assertEqual(wf.tasks["t_a"].timeout, 120)
+
+        reloaded = build_model(merged)
+        self.assertEqual(reloaded["timeout"], 3600)
+        self.assertEqual(reloaded["tasks"][0]["timeout"], 120)
+
+        # Resetting to 0 removes timeout (no limit)
+        reloaded["timeout"] = 0
+        reloaded["tasks"][0]["timeout"] = 0
+        cleared = merge_model(merged, reloaded, validate=True)
+        wf2 = Workflow.from_yaml(cleared, name_override="wf_timeout")
+        self.assertIsNone(wf2.timeout)
+        self.assertIsNone(wf2.tasks["t_a"].timeout)
+
+        # YAML with explicit 0 is also accepted as no limit
+        wf3 = Workflow.from_yaml(
+            "name: test\ntimeout: 0\ntasks:\n  a:\n    command: echo hi\n    timeout: 0\n",
+            name_override="wf_zero",
+        )
+        self.assertIsNone(wf3.timeout)
+        self.assertIsNone(wf3.tasks["a"].timeout)
+
 
 if __name__ == "__main__":
     unittest.main()

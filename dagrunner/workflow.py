@@ -455,12 +455,14 @@ class Workflow:
         else:
             display_name = str(data.get("description", ""))
         workflow_timeout = data.get("timeout")
+        if workflow_timeout == 0 and not isinstance(workflow_timeout, bool):
+            workflow_timeout = None
         if workflow_timeout is not None and (
             isinstance(workflow_timeout, bool)
             or not isinstance(workflow_timeout, int)
-            or workflow_timeout <= 0
+            or workflow_timeout < 0
         ):
-            raise WorkflowError("workflow timeout must be a positive integer")
+            raise WorkflowError("workflow timeout must be a non-negative integer (0 for no limit)")
         raw_tasks = data.get("tasks")
         if not isinstance(raw_tasks, dict) or not raw_tasks:
             raise WorkflowError("workflow 'tasks' must be a non-empty mapping")
@@ -517,12 +519,14 @@ class Workflow:
                     f"task {task_name!r} shell must be one of: {', '.join(TASK_SHELLS)}"
                 )
             timeout = raw.get("timeout")
+            if timeout == 0 and not isinstance(timeout, bool):
+                timeout = None
             if timeout is not None and (
                 isinstance(timeout, bool)
                 or not isinstance(timeout, int)
-                or timeout <= 0
+                or timeout < 0
             ):
-                raise WorkflowError(f"task {task_name!r} timeout must be a positive integer")
+                raise WorkflowError(f"task {task_name!r} timeout must be a non-negative integer (0 for no limit)")
             tasks[task_name] = Task(
                 name=task_name,
                 command=command,

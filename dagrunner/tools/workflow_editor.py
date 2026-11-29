@@ -120,6 +120,39 @@ def draft_preview_definition(definition):
     return {"runner": workflow_runner, "tasks": tasks}
 
 
+def _model_timeout(value) -> int:
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, int) and value > 0:
+        return value
+    return 0
+
+
+def _parse_timeout_input(value) -> int | None:
+    """Return positive int timeout, or None for 0/unset. Raises WorkflowError if invalid."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        raise WorkflowError("超时时间必须为非负整数（0 表示无限制）")
+    if isinstance(value, int):
+        parsed = value
+    elif isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            parsed = int(text)
+        except ValueError as exc:
+            raise WorkflowError("超时时间必须为整数（0 表示无限制）") from exc
+    else:
+        raise WorkflowError("超时时间必须为整数（0 表示无限制）")
+    if parsed == 0:
+        return None
+    if parsed < 0:
+        raise WorkflowError("超时时间必须为非负整数（0 表示无限制）")
+    return parsed
+
+
 def build_model(definition):
     """把工作流 YAML 解析成表单模式可用的结构化模型（保持任务顺序）。"""
     data = yaml.safe_load(definition)
@@ -149,6 +182,7 @@ def build_model(definition):
                 "success": [str(item) for item in _string_list(raw.get("success"))],
                 "failure": [str(item) for item in _string_list(raw.get("failure"))],
                 "runner": str(raw.get("runner") or ""),
+                "timeout": _model_timeout(raw.get("timeout")),
             }
         )
     description = data.get("name") if isinstance(data.get("name"), str) else ""
@@ -168,6 +202,7 @@ def build_model(definition):
     return {
         "description": description,
         "runner": str(data.get("runner") or ""),
+        "timeout": _model_timeout(data.get("timeout")),
         "setup": setup if isinstance(setup, str) else "",
         "schedule": schedule,
         "tasks": tasks,
@@ -217,6 +252,20 @@ def merge_model(definition, model, validate=True):
                 raw["runner"] = task_runner
             else:
                 raw.pop("runner", None)
+        if "timeout" in item:
+            if task_type == "command":
+                try:
+                    task_timeout = _parse_timeout_input(item.get("timeout"))
+                except WorkflowError:
+                    if validate:
+                        raise
+                    task_timeout = None
+                if task_timeout is not None:
+                    raw["timeout"] = task_timeout
+                else:
+                    raw.pop("timeout", None)
+            else:
+                raw.pop("timeout", None)
         depends = [str(entry) for entry in (item.get("depends") or []) if str(entry)]
         if depends:
             raw["depends"] = depends
@@ -259,6 +308,17 @@ def merge_model(definition, model, validate=True):
             data["runner"] = runner
         else:
             data.pop("runner", None)
+    if "timeout" in model:
+        try:
+            wf_timeout = _parse_timeout_input(model.get("timeout"))
+        except WorkflowError:
+            if validate:
+                raise
+            wf_timeout = None
+        if wf_timeout is not None:
+            data["timeout"] = wf_timeout
+        else:
+            data.pop("timeout", None)
     if model.get("schedule") is not None:
         schedule = model.get("schedule") or {}
         crons = [

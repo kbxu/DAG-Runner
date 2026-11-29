@@ -363,6 +363,10 @@ async function loadFormModel() {
         });
     if (workflowEditor !== editor || editor.mode !== 'form') return;
     model.schedule = model.schedule || {crons: [], timezone: 'Asia/Shanghai', enabled: false};
+    if (model.timeout == null || model.timeout === '') model.timeout = 0;
+    (model.tasks || []).forEach(task => {
+      if (task.timeout == null || task.timeout === '') task.timeout = 0;
+    });
     editor.formModel = model;
     editor.scheduleDirty = false;
     editor.dirty = false;
@@ -492,12 +496,18 @@ function autoGrowSetup(textarea, force = false) {
   }
 }
 
-function scheduleSummaryBadge(schedule) {
+function scheduleSummaryBadge(schedule, timeout) {
   const crons = (schedule?.crons || []).map(item => item.trim()).filter(Boolean);
-  if (!crons.length) return '<span class="tf-meta-pill muted">未配置</span>';
+  const timeoutNum = Number(timeout);
+  const timeoutPart = Number.isInteger(timeoutNum) && timeoutNum > 0 ? ` · 超时 ${timeoutNum}s` : '';
+  if (!crons.length) {
+    return timeoutPart
+      ? `<span class="tf-meta-pill">未定时${timeoutPart}</span>`
+      : '<span class="tf-meta-pill muted">未配置</span>';
+  }
   const stateLabel = schedule.enabled ? '已启用' : '未启用';
   const cls = schedule.enabled ? 'active' : 'muted';
-  return `<span class="tf-meta-pill ${cls}">${crons.length} 条 · ${stateLabel}</span>`;
+  return `<span class="tf-meta-pill ${cls}">${crons.length} 条 · ${stateLabel}${timeoutPart}</span>`;
 }
 
 function setupSummaryBadge(model) {
@@ -511,13 +521,14 @@ function updateSectionSummaries() {
   const editor = workflowEditor;
   if (!editor || !editor.formModel) return;
   const schedSummary = document.querySelector('#taskFormPanel details[data-section="schedule"] .tf-section-summary');
-  if (schedSummary) schedSummary.innerHTML = scheduleSummaryBadge(editor.formModel.schedule);
+  if (schedSummary) schedSummary.innerHTML = scheduleSummaryBadge(editor.formModel.schedule, editor.formModel.timeout);
   const setupSummary = document.querySelector('#taskFormPanel details[data-section="setup"] .tf-section-summary');
   if (setupSummary) setupSummary.innerHTML = setupSummaryBadge(editor.formModel);
 }
 
 function schedulePanelHtml(model, options = {}) {
   const schedule = model.schedule || {crons: [], timezone: 'Asia/Shanghai', enabled: false};
+  const workflowTimeout = model.timeout ?? 0;
   const readOnly = Boolean(options.readOnly);
   const disabled = readOnly ? ' disabled' : '';
   const hasCron = schedule.crons.some(item => item.trim());
@@ -539,7 +550,7 @@ function schedulePanelHtml(model, options = {}) {
   return `<details class="tf-panel tf-collapse" data-section="schedule"${open ? ' open' : ''}>
     <summary class="tf-panel-head">
       <span class="tf-section-head">定时配置<span class="tf-subhint">保存时一并生效</span></span>
-      <span class="tf-section-right"><span class="tf-section-summary">${scheduleSummaryBadge(schedule)}</span><span class="tf-head-caret">▶</span></span>
+      <span class="tf-section-right"><span class="tf-section-summary">${scheduleSummaryBadge(schedule, workflowTimeout)}</span><span class="tf-head-caret">▶</span></span>
     </summary>
     <div class="tf-collapse-body">
       <div class="schedule-inline-top">
@@ -547,10 +558,14 @@ function schedulePanelHtml(model, options = {}) {
           <span class="schedule-label">时区</span>
           <input type="text" data-field="schedule-tz" value="${esc(schedule.timezone)}"${disabled}>
         </div>
+        <div class="schedule-row schedule-timeout" title="工作流总超时时间（秒），0 表示无超时限制">
+          <span class="schedule-label">总超时(秒)</span>
+          <input type="number" step="1" min="0" data-field="workflow-timeout" value="${esc(workflowTimeout)}" placeholder="0 不限"${disabled}>
+        </div>
         <label class="schedule-check"><input type="checkbox" data-field="schedule-enabled"${schedule.enabled ? ' checked' : ''}${hasCron && !readOnly ? '' : ' disabled'}> 启用定时<span class="schedule-note">（${t("需至少一条有效定时")}）</span></label>
       </div>
       <div id="tfScheduleRows">${rows}</div>
-      <p class="form-hint">5 字段 Cron，如每小时第 10 分钟 <code>10 * * * *</code>，每天 10:00 <code>0 10 * * *</code></p>
+      <p class="form-hint">5 字段 Cron，如每小时第 10 分钟 <code>10 * * * *</code>，每天 10:00 <code>0 10 * * *</code>；总超时填整数（秒），<code>0</code> 表示无超时限制</p>
     </div>
   </details>`;
 }
@@ -692,9 +707,15 @@ function taskCardHtml(model, task, index, options = {}) {
         </div>
         ${runnerCol}
       </div>
-      <div class="tf-block tf-dep-block">
-        <div class="subhead">前置依赖<span class="note">${task.depends.length} 项</span></div>
-        <div class="tf-checklist tf-depends">${depBoxes || '<span class="tf-note">没有可选的前置任务</span>'}</div>
+      <div class="tf-dep-timeout-grid">
+        <div class="tf-block tf-dep-block">
+          <div class="subhead">前置依赖<span class="note">${task.depends.length} 项</span></div>
+          <div class="tf-checklist tf-depends">${depBoxes || '<span class="tf-note">没有可选的前置任务</span>'}</div>
+        </div>
+        ${task.type === 'command' ? `<div class="tf-task-timeout-col" title="单个任务超时时间（秒），0 表示无超时限制">
+          <div class="subhead"><label class="tf-field-label" for="tfTimeout_${esc(task.name)}">超时（秒）</label><span class="note">0 不限</span></div>
+          <input id="tfTimeout_${esc(task.name)}" class="tf-timeout-input" type="number" step="1" min="0" data-field="task-timeout" data-task="${esc(task.name)}" value="${esc(task.timeout ?? 0)}" placeholder="0"${disabled}>
+        </div>` : ''}
       </div>
       ${body}
       ${branches}
@@ -814,6 +835,7 @@ async function syncFormToServer(throwOnError = false) {
     const payload = {
       setup: editor.formModel.setup,
       runner: editor.formModel.runner || '',
+      timeout: editor.formModel.timeout ?? 0,
       tasks: editor.formModel.tasks,
       schedule: editor.formModel.schedule,
     };
@@ -866,6 +888,10 @@ function onTaskFormInput(event) {
   } else if (field === 'schedule-tz') {
     editor.formModel.schedule.timezone = event.target.value;
     editor.scheduleDirty = true;
+  } else if (field === 'workflow-timeout') {
+    const raw = String(event.target.value ?? '').trim();
+    editor.formModel.timeout = /^-?\d+$/.test(raw) ? Number(raw) : raw;
+    updateSectionSummaries();
   } else if (field === 'schedule-cron') {
     editor.formModel.schedule.crons[Number(event.target.dataset.index)] = event.target.value;
     editor.scheduleDirty = true;
@@ -877,6 +903,9 @@ function onTaskFormInput(event) {
       const title = document.querySelector(`details.tf-task[data-task="${CSS.escape(task.name)}"] .tf-title`);
       if (title) title.textContent = task.description || '（未命名任务）';
       renderDraftPreviewFromModel(editor);
+    } else if (field === 'task-timeout') {
+      const raw = String(event.target.value ?? '').trim();
+      task.timeout = /^-?\d+$/.test(raw) ? Number(raw) : raw;
     } else if (field === 'command') {
       const wasEmpty = !String(task.command || '').trim();
       task.command = event.target.value;
@@ -1095,6 +1124,7 @@ function addFormTask(type) {
       success: [],
       failure: [],
       runner: '',
+      timeout: 0,
     });
     editor.selectedTask = id;
     editor.selected = id;
@@ -1124,6 +1154,7 @@ function addFormTask(type) {
     success: [],
     failure: [],
     runner: '',
+    timeout: 0,
   };
   let insertAt = anchorIndex + 1;
   tasks.splice(insertAt, 0, task);
@@ -1146,6 +1177,7 @@ function addFormTask(type) {
         conditionRelation: 'AND',
         success: [],
         failure: [],
+        timeout: 0,
       });
       insertAt += 1;
       task[child.branch].push(childId);
@@ -1218,8 +1250,22 @@ function validateWorkflowFormModel(model) {
     }
   }
 
+  const isValidTimeout = value => {
+    if (value == null) return true;
+    const text = String(value).trim();
+    if (!text) return false;
+    if (!/^\d+$/.test(text)) return false;
+    const num = Number(text);
+    return Number.isSafeInteger(num) && num >= 0;
+  };
+  if (!isValidTimeout(model.timeout)) {
+    addError('工作流总超时时间必须为非负整数（秒，0 表示无限制）');
+  }
   for (const task of tasks) {
     const label = labelOf(task);
+    if (task.type !== 'condition' && !isValidTimeout(task.timeout)) {
+      addError(`任务「${label}」的超时时间必须为非负整数（秒，0 表示无限制）`, task.name);
+    }
     const deps = task.depends || [];
     for (const dep of deps) {
       if (dep === task.name) {
