@@ -208,6 +208,38 @@ class UpdateServiceTests(unittest.TestCase):
         self.assertFalse(reply2["updated"])
         self.assertEqual(reply2["state"], "up_to_date")
 
+    def test_selective_master_only_and_satellite_only_updates(self) -> None:
+        self.db.upsert_satellite(
+            SatelliteConfig(alias="sat-1", status="online", agent_version="0.1.0")
+        )
+        self.db.set_satellite_status("sat-1", "online", agent_version="0.1.0")
+        self.db.upsert_satellite(
+            SatelliteConfig(alias="sat-2", status="online", agent_version="0.1.0")
+        )
+        self.db.set_satellite_status("sat-2", "online", agent_version="0.1.0")
+
+        # 1. Satellite-only update: works even when master has no watchdog and no commits behind
+        sat_mgr = _FakeSatelliteManager()
+        svc = self._service(satellite_manager=sat_mgr)
+        res = svc.apply(include_master=False, satellites=["sat-1"])
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["restarting"])
+        self.assertEqual([c["alias"] for c in sat_mgr.calls], ["sat-1"])
+        self.assertEqual(res["satellites"]["sat-1"]["state"], "restarting")
+        self.assertEqual(res["satellites"]["sat-2"]["state"], "skipped")
+
+        # 2. Master-only update (satellites=[]): does not trigger any satellite
+        new_sha = _commit(self.seed, "app.py", "v4\n")
+        _git(self.seed, "push", "origin", "main")
+        self._mark_watchdog_alive(self.root, "master")
+        sat_mgr2 = _FakeSatelliteManager()
+        svc2 = self._service(satellite_manager=sat_mgr2)
+        res2 = svc2.apply(expected_sha=new_sha, include_master=True, satellites=[])
+        self.assertTrue(res2["ok"])
+        self.assertTrue(res2["restarting"])
+        self.assertEqual(sat_mgr2.calls, [])
+        self.assertEqual(res2["satellites"]["sat-1"]["state"], "skipped")
+
 
 if __name__ == "__main__":
     unittest.main()

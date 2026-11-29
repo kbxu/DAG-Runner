@@ -3,6 +3,10 @@ let updateStatus = { current_version: "", state: "idle", satellites: {} };
 let updateBranch = null;
 let updateChecking = false;
 let updateApplying = false;
+let updateTargetMaster = true;
+let updateTargetMasterTouched = false;
+let updateTargetSatellites = new Set();
+let updateTargetSatellitesInit = false;
 
 function knownSatellites(status) {
   const merged = {};
@@ -19,6 +23,63 @@ function knownSatellites(status) {
     merged[alias] = { ...(merged[alias] || {}), ...info };
   }
   return merged;
+}
+
+function satelliteSelectable(info) {
+  if (!info || !info.online) return false;
+  if (info.branch && info.branch.available === false) return false;
+  return true;
+}
+
+function masterCanUpdate() {
+  const info = updateBranch || {};
+  return Boolean(
+    info.available
+    && !info.dirty
+    && Number(info.ahead || 0) === 0
+    && Number(info.behind) > 0
+  );
+}
+
+function syncDefaultUpdateTargets(status) {
+  const satellites = knownSatellites(status);
+  if (!updateTargetSatellitesInit) {
+    updateTargetSatellites = new Set(
+      Object.entries(satellites)
+        .filter(([, info]) => satelliteSelectable(info))
+        .map(([alias]) => alias)
+    );
+    updateTargetSatellitesInit = true;
+  } else {
+    for (const alias of [...updateTargetSatellites]) {
+      if (!satelliteSelectable(satellites[alias])) {
+        updateTargetSatellites.delete(alias);
+      }
+    }
+  }
+  if (!updateTargetMasterTouched) {
+    const wdOk = status?.watchdog_active !== false;
+    updateTargetMaster = masterCanUpdate() && wdOk;
+  }
+}
+
+function selectedOnlineSatellites(status) {
+  const satellites = knownSatellites(status);
+  return Object.entries(satellites)
+    .filter(([alias, info]) => satelliteSelectable(info) && updateTargetSatellites.has(alias))
+    .map(([alias]) => alias);
+}
+
+function toggleUpdateMaster(checked) {
+  updateTargetMasterTouched = true;
+  updateTargetMaster = Boolean(checked);
+  if (updateModalVisible()) renderUpdateModal();
+}
+
+function toggleUpdateSatellite(alias, checked) {
+  if (checked) updateTargetSatellites.add(alias);
+  else updateTargetSatellites.delete(alias);
+  if (updateModalVisible()) renderUpdateModal();
 }
 
 function renderVersionBadge(status) {
@@ -75,7 +136,7 @@ function updateStateBadge(stateName) {
   return `<span class="update-state ${esc(key)}">${esc(label)}</span>`;
 }
 
-function updateSatelliteRows(satellites) {
+function updateSatelliteRows(satellites, busy) {
   const entries = Object.entries(satellites || {});
   if (!entries.length) {
     return `<div class="update-sat-empty">${esc(t("暂无卫星节点"))}</div>`;
@@ -88,9 +149,15 @@ function updateSatelliteRows(satellites) {
     const branchPill = info.branch
       ? `<span class="update-sat-cap ${info.branch.available ? "ok" : "no"}" title="${esc(info.branch.reason || "")}">${info.branch.available ? t("支持分支更新") : t("不支持")}</span>`
       : "";
+    const canSelect = satelliteSelectable(info);
+    const checked = canSelect && updateTargetSatellites.has(alias);
+    const checkbox = `<label class="update-target-check${canSelect ? "" : " is-disabled"}" title="${canSelect ? esc(t("勾选后同步更新该卫星")) : esc(t("离线或非 git 部署无法在线更新"))}">
+      <input type="checkbox"${checked ? " checked" : ""}${!canSelect || busy ? " disabled" : ""} onchange="toggleUpdateSatellite(${jsArg(alias)}, this.checked)">
+      <span class="satellite-row-alias">${esc(alias)}</span>
+    </label>`;
     return `<div class="update-satellite-row">
       <div class="update-sat-main">
-        <span class="satellite-row-alias">${esc(alias)}</span>
+        ${checkbox}
         <span class="satellite-status ${info.online ? "online" : "offline"}">${esc(online)}</span>
         <span class="mono update-sat-ver">v${esc(version)}</span>
       </div>
@@ -125,10 +192,10 @@ function updateBranchSummary() {
     return { tone: "error", title: t("不支持在线更新"), detail };
   }
   if (info.dirty) {
-    return { tone: "warn", title: t("工作区有未提交改动，无法更新"), detail: t("请先提交或清理本地改动后再试") };
+    return { tone: "warn", title: t("工作区有未提交改动，无法更新主控"), detail: t("请先提交或清理本地改动后再试（仍可单独勾选更新卫星）") };
   }
   if (Number(info.ahead) > 0) {
-    return { tone: "warn", title: t("本地有未推送提交，无法更新"), detail: t("请先推送或清理本地提交后再试") };
+    return { tone: "warn", title: t("本地有未推送提交，无法更新主控"), detail: t("请先推送或清理本地提交后再试（仍可单独勾选更新卫星）") };
   }
   if (Number(info.behind) > 0) {
     const detail = [info.latest_subject, info.remote_sha ? info.remote_sha.slice(0, 8) : ""].filter(Boolean).join(" · ");
@@ -136,34 +203,39 @@ function updateBranchSummary() {
   }
   return {
     tone: "ok",
-    title: t("当前已是最新版本"),
+    title: t("当前主控已是最新版本"),
     detail: info.remote_sha ? `${branchRefText()} · ${info.remote_sha.slice(0, 8)}` : branchRefText(),
   };
 }
 
 function updateReady() {
-  const info = updateBranch || {};
-  return Boolean(
-    !updateChecking
-    && !updateApplying
-    && !updateStatus?.active
-    && info.available
-    && !info.dirty
-    && Number(info.ahead || 0) === 0
-    && Number(info.behind) > 0
-  );
+  if (updateChecking || updateApplying || updateStatus?.active) return false;
+  const wantMaster = updateTargetMaster && masterCanUpdate();
+  const wantSats = selectedOnlineSatellites(updateStatus).length > 0;
+  return wantMaster || wantSats;
 }
 
 function updatePanelMarkup() {
   const data = updateStatus || {};
+  syncDefaultUpdateTargets(data);
   const current = data.current_version || "—";
   const summary = updateBranchSummary();
   const satellites = knownSatellites(data);
   const satCount = Object.keys(satellites).length;
+  const busy = Boolean(updateChecking || updateApplying || data.active);
+  const canUpdateMaster = masterCanUpdate();
+  const wdOnline = data.watchdog_active !== false;
+  const wdBadge = wdOnline
+    ? ""
+    : `<span class="update-sat-cap no" title="${esc(t("未检测到主控看门狗；可取消勾选主控，仅更新卫星"))}">${esc(t("未启看门狗"))}</span>`;
   return `<div class="update-panel" id="updatePanel">
     <div class="update-hero">
       <div class="update-hero-left">
-        <div class="update-hero-label">${esc(t("当前主控版本"))}</div>
+        <label class="update-target-check update-master-check${canUpdateMaster ? "" : " is-disabled"}">
+          <input type="checkbox"${updateTargetMaster && canUpdateMaster ? " checked" : ""}${!canUpdateMaster || busy ? " disabled" : ""} onchange="toggleUpdateMaster(this.checked)">
+          <span>${esc(t("更新主控（Server）"))}</span>
+          ${wdBadge}
+        </label>
         <div class="update-hero-ver-row">
           <b class="mono update-hero-ver">v${esc(current)}</b>
           ${updateStateBadge(data.state)}
@@ -180,15 +252,14 @@ function updatePanelMarkup() {
       ${summary.detail ? `<div class="update-diff-detail">${esc(summary.detail)}</div>` : ""}
     </div>
 
-    ${data.skipped_schedules ? `<div class="update-notice">${esc(t("更新期间跳过了 {count} 次定时触发", { count: data.skipped_schedules }))}</div>` : ""}
     ${data.message ? `<div class="update-notice">${esc(data.message)}</div>` : ""}
 
     <div class="update-sat-section">
       <div class="update-sat-head">
-        <span>${esc(t("卫星节点同步状态"))}</span>
+        <span>${esc(t("卫星节点（勾选需要更新的节点）"))}</span>
         <span class="tf-count-badge">${satCount}</span>
       </div>
-      <div class="update-satellites">${updateSatelliteRows(satellites)}</div>
+      <div class="update-satellites">${updateSatelliteRows(satellites, busy)}</div>
     </div>
 
     <div class="update-actions">
@@ -213,6 +284,8 @@ function renderUpdateModal() {
 function openUpdateSettings() {
   updateBranch = null;
   updateChecking = true;
+  updateTargetMasterTouched = false;
+  updateTargetSatellitesInit = false;
   renderUpdateModal();
   refreshUpdateStatus();
   checkBranchUpdate(false);
@@ -246,56 +319,43 @@ async function checkBranchUpdate(manual = false) {
   }
 }
 
-function waitForRestartAndReload() {
-  const deadline = Date.now() + 60000;
-  async function probe() {
-    if (Date.now() >= deadline) {
-      window.location.reload();
-      return;
-    }
-    try {
-      const res = await fetch("/api/system/overview", { cache: "no-store" });
-      if (res.ok) {
-        window.location.reload();
-        return;
-      }
-    } catch (_) {
-      /* expected while the service is restarting */
-    }
-    setTimeout(probe, 1000);
-  }
-  setTimeout(probe, 2200);
-}
-
 async function applyUpdate() {
   if (!updateReady()) return;
-  const target = updateStatus?.target_version || updateBranch?.remote_sha || "";
-  if (!target) {
-    toast(t("请先检查更新"), true);
+  const includeMaster = Boolean(updateTargetMaster && masterCanUpdate());
+  const satellites = selectedOnlineSatellites(updateStatus);
+  if (!includeMaster && !satellites.length) {
+    toast(t("请至少选择一个更新目标"), true);
     return;
   }
+  const target = includeMaster ? (updateStatus?.target_version || updateBranch?.remote_sha || "") : "";
   const ref = updateBranch?.name || updateStatus?.branch?.configured?.name || "main";
-  if (!await confirmDialog(
-    t("确认更新 {ref} 分支？", { ref }),
-    t("将拉取最新代码并重启主程序，拉取失败会提示报错信息。"),
-    { confirmText: t("确认"), danger: false }
-  )) return;
+  const parts = [];
+  if (includeMaster) parts.push(t("主控（Server）"));
+  if (satellites.length) parts.push(`${t("卫星")}（${satellites.join(", ")}）`);
+  const detail = includeMaster
+    ? t("将对 {targets} 执行 git pull --ff-only 并通过看门狗重启。", { targets: parts.join(" + ") })
+    : t("仅对所选卫星（{sats}）执行 git pull --ff-only 并重启，主控保持运行不重启。", { sats: satellites.join(", ") });
+  if (!await confirmDelete(t("同步 {ref} 分支？", { ref }), detail)) return;
   updateApplying = true;
   if (updateModalVisible()) renderUpdateModal();
   try {
     const data = await api("/api/update", {
       method: "POST",
-      body: JSON.stringify({ target }),
+      body: JSON.stringify({
+        target,
+        include_master: includeMaster,
+        satellites,
+      }),
     });
     if (data.ok) {
-      expectedRestarting = true;
-      stopPoller("workflows");
-      stopPoller("runs");
-      stopPoller("system");
-      stopPoller("update");
-      setServiceStatus("checking");
-      toast(t("已拉取最新代码，正在重启服务…"));
-      waitForRestartAndReload();
+      if (data.restarting) {
+        toast(t("已拉取最新代码，正在通过看门狗重启…"));
+        setTimeout(() => window.location.reload(), 4000);
+      } else {
+        updateApplying = false;
+        toast(t("已触发所选卫星更新"));
+        await refreshUpdateStatus();
+      }
     } else {
       updateApplying = false;
       toast(data.error || t("更新已中止"), true);

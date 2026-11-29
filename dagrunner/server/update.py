@@ -81,6 +81,12 @@ class UpdateService:
     def status(self) -> dict:
         with self._lock:
             remote, name = self._branch_config()
+            from ..watchdog.state import is_active
+
+            try:
+                wd_active = is_active(self.root, "master")
+            except Exception:  # noqa: BLE001
+                wd_active = False
             return {
                 "enabled": bool(self.config.get("enabled", True)),
                 "active": self.active,
@@ -90,6 +96,7 @@ class UpdateService:
                 "started": self._state.get("started", ""),
                 "updated": self._state.get("updated", ""),
                 "satellites": self._state.get("satellites") or {},
+                "watchdog_active": wd_active,
                 "branch": {
                     "configured": {"remote": remote, "name": name},
                     "available": (self.root / ".git").exists(),
@@ -149,46 +156,112 @@ class UpdateService:
 
     # -- apply -------------------------------------------------------------
 
-    def apply(self, expected_sha: str = "", *, require_watchdog: bool = True) -> dict:
-        """Verify cleanliness, pull fast-forward, trigger online satellites, and request restart."""
+    def apply(
+        self,
+        expected_sha: str = "",
+        *,
+        include_master: bool = True,
+        satellites: list[str] | None = None,
+        require_watchdog: bool = True,
+    ) -> dict:
+        """Verify cleanliness, pull fast-forward, trigger selected targets, and restart if needed.
+
+        ``include_master`` controls whether the master server itself pulls and restarts.
+        ``satellites`` is a list of satellite aliases to update, ``[]`` for none,
+        or ``None`` to update all currently online satellites.
+        """
         with self._lock:
             if self.active:
                 raise UpdateError(f"已有更新正在进行（{self._state.get('state')}）")
-            info = self.branch_status()
-            if not info.get("available"):
-                if info.get("reason") == "not_git":
-                    raise UpdateError("当前目录不是 git 仓库，不支持在线更新（发布包安装请手动替换代码）")
-                raise UpdateError(f"分支更新不可用：{info.get('reason') or '未知原因'}")
-            if info.get("dirty"):
-                raise UpdateError("工作区有未提交改动，不执行更新")
-            if int(info.get("ahead") or 0) > 0:
-                raise UpdateError("本地有未推送提交，无法直接快进；请先处理本地提交")
-            if int(info.get("behind") or 0) == 0:
-                raise UpdateError("本地已是最新，无需更新")
-            target_sha = str(info.get("remote_sha") or "")
-            if expected_sha and expected_sha != target_sha:
-                raise UpdateError("远端分支已变化，请重新检查更新")
-
-            if require_watchdog:
-                from ..watchdog.state import is_active
-
-                if not is_active(self.root, "master"):
-                    raise UpdateError("在线更新需要看门狗在线，请先通过 start.sh / start.bat 启动")
-
-            self._preflight()
-            remote, name = self._branch_config()
-
-            # 1. Pull master code first; if pull fails, the service stays up untouched.
-            sync = git_branch_sync(
-                self.root,
-                remote=remote,
-                name=name,
-                expected_sha=target_sha,
+            selected_sats: set[str] | None = (
+                {str(alias).strip() for alias in satellites if str(alias).strip()}
+                if satellites is not None
+                else None
             )
-            new_sha = str(sync.get("new_sha") or target_sha)
+            if not include_master and selected_sats is not None and not selected_sats:
+                raise UpdateError("请至少选择一个更新目标（主控或卫星节点）")
 
-            # 2. Trigger online satellites to pull and restart too.
-            satellites = self._update_satellites(remote=remote, branch=name, expected_sha=new_sha)
+            remote, name = self._branch_config()
+            old_sha = ""
+            new_sha = ""
+            behind = 0
+            latest_subject = ""
+
+            if include_master:
+                info = self.branch_status()
+                if not info.get("available"):
+                    if info.get("reason") == "not_git":
+                        raise UpdateError("当前目录不是 git 仓库，不支持在线更新（发布包安装请手动替换代码）")
+                    raise UpdateError(f"分支更新不可用：{info.get('reason') or '未知原因'}")
+                if info.get("dirty"):
+                    raise UpdateError("工作区有未提交改动，不执行更新")
+                if int(info.get("ahead") or 0) > 0:
+                    raise UpdateError("本地有未推送提交，无法直接快进；请先处理本地提交")
+                if int(info.get("behind") or 0) == 0:
+                    raise UpdateError("本地已是最新，无需更新")
+                target_sha = str(info.get("remote_sha") or "")
+                if expected_sha and expected_sha != target_sha:
+                    raise UpdateError("远端分支已变化，请重新检查更新")
+
+                if require_watchdog:
+                    from ..watchdog.state import is_active
+
+                    if not is_active(self.root, "master"):
+                        raise UpdateError("主控在线更新需要看门狗在线，请先通过 start.sh / start.bat 启动")
+
+                self._preflight()
+
+                # 1. Pull master code first; if pull fails, the service stays up untouched.
+                sync = git_branch_sync(
+                    self.root,
+                    remote=remote,
+                    name=name,
+                    expected_sha=target_sha,
+                )
+                old_sha = str(sync.get("old_sha") or "")
+                new_sha = str(sync.get("new_sha") or target_sha)
+                behind = int(info.get("behind") or 0)
+                latest_subject = str(info.get("latest_subject") or "")
+            else:
+                # Satellite-only update: only block if target satellites have busy jobs.
+                busy = [
+                    str(job["job_id"])
+                    for job in self.database.list_satellite_jobs(limit=500)
+                    if job["status"] in ("pending", "running")
+                    and (selected_sats is None or job.get("satellite_alias") in selected_sats)
+                ]
+                if busy:
+                    raise UpdateError(f"所选卫星有任务尚未结束，无法更新：{', '.join(busy[:5])}")
+
+            # 2. Trigger selected online satellites to pull and restart.
+            sat_results = self._update_satellites(
+                remote=remote,
+                branch=name,
+                expected_sha=new_sha if include_master else "",
+                selected=selected_sats,
+            )
+
+            if not include_master:
+                attempted = [
+                    alias
+                    for alias, item in sat_results.items()
+                    if item.get("state") != "skipped"
+                ]
+                if not attempted:
+                    raise UpdateError("没有可更新的在线卫星节点")
+                self._state = {
+                    "state": "done",
+                    "started": _now(),
+                    "updated": _now(),
+                    "message": f"已触发卫星更新：{', '.join(attempted)}",
+                    "satellites": sat_results,
+                }
+                self._save()
+                return {
+                    "ok": True,
+                    "restarting": False,
+                    "satellites": sat_results,
+                }
 
             # 3. Ask the watchdog to restart master immediately after this process exits.
             if require_watchdog:
@@ -200,29 +273,43 @@ class UpdateService:
                 "state": "restarting",
                 "started": _now(),
                 "updated": _now(),
-                "old_sha": str(sync.get("old_sha") or ""),
+                "old_sha": old_sha,
                 "new_sha": new_sha,
                 "message": f"已拉取 {remote}/{name} ({new_sha[:8]})，正在重启",
-                "satellites": satellites,
+                "satellites": sat_results,
             }
             self._save()
             return {
                 "ok": True,
                 "restarting": True,
-                "old_sha": str(sync.get("old_sha") or ""),
+                "old_sha": old_sha,
                 "sha": new_sha,
-                "behind": int(info.get("behind") or 0),
-                "latest_subject": info.get("latest_subject", ""),
-                "satellites": satellites,
+                "behind": behind,
+                "latest_subject": latest_subject,
+                "satellites": sat_results,
             }
 
-    def _update_satellites(self, *, remote: str, branch: str, expected_sha: str) -> dict:
+    def _update_satellites(
+        self,
+        *,
+        remote: str,
+        branch: str,
+        expected_sha: str,
+        selected: set[str] | None = None,
+    ) -> dict:
         results: dict[str, dict] = {}
         for config in self.database.list_satellites():
             base = {
                 "current_version": config.agent_version or "",
                 "online": config.status == "online",
             }
+            if selected is not None and config.alias not in selected:
+                results[config.alias] = {
+                    **base,
+                    "state": "skipped",
+                    "message": "未勾选，跳过",
+                }
+                continue
             if config.status != "online":
                 results[config.alias] = {
                     **base,

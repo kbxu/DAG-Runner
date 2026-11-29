@@ -198,6 +198,35 @@ tasks:
         self.assertEqual(states["first"]["skip_kind"], "OUTSIDE_SCOPE")
         self.assertEqual(states["third"]["skip_kind"], "OUTSIDE_SCOPE")
 
+    def test_concurrent_runs_of_same_workflow_are_allowed(self) -> None:
+        resp1 = self.client.post(
+            f"/api/workflows/{self.workflow_key}/run",
+            json={"from_task": "first", "only_task": True},
+        )
+        resp2 = self.client.post(
+            f"/api/workflows/{self.workflow_key}/run",
+            json={"from_task": "second", "only_task": True},
+        )
+        self.assertEqual(resp1.status_code, 202)
+        self.assertEqual(resp2.status_code, 202)
+        run1 = resp1.get_json()["run_id"]
+        run2 = resp2.get_json()["run_id"]
+        self.assertNotEqual(run1, run2)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            r1 = self.database.get_run(run1)
+            r2 = self.database.get_run(run2)
+            if (
+                r1
+                and r2
+                and r1["status"] in {"SUCCESS", "FAILED"}
+                and r2["status"] in {"SUCCESS", "FAILED"}
+            ):
+                break
+            time.sleep(0.1)
+        self.assertEqual(self.database.get_run(run1)["status"], "SUCCESS")
+        self.assertEqual(self.database.get_run(run2)["status"], "SUCCESS")
+
 
 if __name__ == "__main__":
     unittest.main()

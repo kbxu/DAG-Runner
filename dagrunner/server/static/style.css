@@ -708,6 +708,11 @@ details.rv-log-box[open] > .rv-log-head .tf-head-caret { transform: rotate(90deg
 .update-satellite-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; padding: 8px 11px; border-top: 1px solid var(--line); font-size: 12px; }
 .update-satellite-row:first-child { border-top: 0; }
 .update-sat-main, .update-sat-meta { display: inline-flex; align-items: center; gap: 7px; }
+.update-target-check { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; font-weight: 650; color: var(--ink); cursor: pointer; }
+.update-target-check input[type="checkbox"] { width: auto; height: auto; margin: 0; accent-color: var(--teal); cursor: pointer; }
+.update-target-check.is-disabled { color: var(--muted); cursor: not-allowed; }
+.update-target-check.is-disabled input[type="checkbox"] { cursor: not-allowed; }
+.update-master-check { font-size: 12px; }
 .update-sat-ver { font-size: 11.5px; color: var(--muted); }
 .update-sat-cap { padding: 1px 6px; border-radius: 99px; font-size: 10.5px; font-weight: 600; }
 .update-sat-cap.ok { color: #067647; background: #ecfdf3; }

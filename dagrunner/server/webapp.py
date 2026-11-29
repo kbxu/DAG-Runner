@@ -902,12 +902,24 @@ def create_app(
         _require_admin()
         payload = request.get_json(silent=True) or {}
         target = str(payload.get("target", "")).strip()
+        include_master = payload.get("include_master", True)
+        raw_satellites = payload.get("satellites", None)
+        satellites = (
+            [str(alias) for alias in raw_satellites]
+            if isinstance(raw_satellites, list)
+            else None
+        )
         try:
-            result = update_service.apply(target)
+            result = update_service.apply(
+                target,
+                include_master=bool(include_master),
+                satellites=satellites,
+            )
         except UpdateError as exc:
             raise ServiceError(str(exc)) from exc
-        _schedule_restart()
-        return jsonify({"ok": True, "restarting": True, "branch": True, **result})
+        if result.get("restarting"):
+            _schedule_restart()
+        return jsonify({"ok": True, "branch": True, **result})
 
     @app.post("/api/update/abort")
     def update_abort():

@@ -148,8 +148,6 @@ class ExecutionService:
         run_id = new_run_id()
         active = ActiveRun(workflow_name=workflow_name, cancel_event=Event())
         with self._lock:
-            if any(item.workflow_name == workflow_name for item in self._active.values()):
-                raise ServiceError(f"workflow {workflow_name!r} is already running")
             self._active[run_id] = active
             try:
                 active.future = self.pool.submit(
@@ -203,25 +201,23 @@ class ExecutionService:
         runner_alias: str = "local",
         scope_override: list[str] | None = None,
     ) -> tuple[str, str]:
-        lock_path = self.database.state_dir / "locks" / f"{workflow.name}.lock"
-        with workflow_lock(lock_path):
-            return WorkflowRunner(
-                self.database,
-                self.logs,
-                notifier=self.notifier,
-                executor_resolver=self._resolve_executor,
-            ).run(
-                workflow,
-                from_task,
-                run_id=run_id,
-                trigger_type=trigger_type,
-                trigger_user=trigger_user,
-                cancel_event=cancel_event,
-                resume_run_id=resume_run_id,
-                only_task=only_task,
-                runner_alias=runner_alias,
-                scope_override=scope_override,
-            )
+        return WorkflowRunner(
+            self.database,
+            self.logs,
+            notifier=self.notifier,
+            executor_resolver=self._resolve_executor,
+        ).run(
+            workflow,
+            from_task,
+            run_id=run_id,
+            trigger_type=trigger_type,
+            trigger_user=trigger_user,
+            cancel_event=cancel_event,
+            resume_run_id=resume_run_id,
+            only_task=only_task,
+            runner_alias=runner_alias,
+            scope_override=scope_override,
+        )
 
     def _completed(self, run_id: str, future: Future) -> None:
         with self._lock:
