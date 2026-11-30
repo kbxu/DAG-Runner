@@ -208,8 +208,13 @@ WIN_CONSOLE_RUNNER = Path(__file__).with_name("win_console_runner.py")
 
 
 def use_windows_task_console() -> bool:
-    """Whether Windows tasks should open a titled console window with live log tee."""
-    return os.name == "nt" and os.environ.get("DAGRUNNER_NO_TASK_CONSOLE") != "1"
+    """Whether Windows tasks should open a titled console window (opt-in).
+
+    By default Windows tasks run silently in the background with
+    ``CREATE_NO_WINDOW`` so no blank cmd window pops up; set
+    ``DAGRUNNER_TASK_CONSOLE=1`` to enable a titled console window per task.
+    """
+    return os.name == "nt" and os.environ.get("DAGRUNNER_TASK_CONSOLE") == "1"
 
 
 def windows_console_argv(

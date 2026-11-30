@@ -71,7 +71,9 @@ class TaskExecutor:
                     stderr=subprocess.STDOUT,
                     start_new_session=os.name != "nt",
                     creationflags=(
-                        subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+                        (subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW)
+                        if os.name == "nt"
+                        else 0
                     ),
                 )
                 return wait_for_process(
