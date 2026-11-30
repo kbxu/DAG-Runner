@@ -14,7 +14,8 @@ A lightweight, cross-platform Python DAG workflow runner: define tasks and depen
 git clone git@github.com:kbxu/DAG-Runner.git
 cd DAG-Runner
 
-conda create -n dagr python=3.11.* -y && conda activate dagr
+conda create -n dagr python=3.11.* -y
+conda activate dagr
 python -m pip install -r requirements.txt
 ```
 

@@ -3,6 +3,14 @@
 #   python -m dagrunner.server --config var/config.yaml
 host: 127.0.0.1
 port: 7119
+# Optional client IP allowlist (supports single IPs and CIDR ranges).
+# Leave empty to allow any client that can reach host:port.
+# When non-empty, loopback (127.0.0.1 / ::1) is always allowed for local watchdog probes.
+# Example:
+# allowed_ips:
+#   - 192.168.1.10
+#   - 192.168.1.0/24
+allowed_ips: []
 # SQLite is used by default. Replace with a mapping to use MySQL 8:
 # db:
 #   type: mysql8

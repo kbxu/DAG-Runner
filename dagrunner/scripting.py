@@ -279,25 +279,46 @@ def default_env() -> dict[str, str]:
     )
     read(winreg.HKEY_CURRENT_USER, r"Environment", user_env)
 
-    merged = {**system_env, **user_env}
-    sys_path = system_env.get("Path") or system_env.get("PATH", "")
-    user_path = user_env.get("Path") or user_env.get("PATH", "")
+    # Windows env var names are case-insensitive; merge case-insensitively so
+    # %SystemRoot%, %ProgramFiles%, etc. expand properly regardless of casing.
+    merged: dict[str, str] = {}
+    upper_to_key: dict[str, str] = {}
+
+    def put(name: str, value: str) -> None:
+        up = name.upper()
+        existing = upper_to_key.get(up)
+        if existing is not None and existing != name:
+            merged.pop(existing, None)
+        merged[name] = value
+        upper_to_key[up] = name
+
+    for name, value in system_env.items():
+        put(name, value)
+    for name, value in user_env.items():
+        put(name, value)
+
+    sys_path = next((v for k, v in system_env.items() if k.upper() == "PATH"), "")
+    user_path = next((v for k, v in user_env.items() if k.upper() == "PATH"), "")
     if sys_path or user_path:
-        merged["PATH"] = ";".join(part for part in (sys_path, user_path) if part)
-    merged.pop("Path", None)
+        put("PATH", ";".join(part for part in (sys_path, user_path) if part))
 
     # Runtime-only variables (not persisted in the registry), e.g. SystemRoot,
     # USERNAME. Skip conda's tweaks and PROMPT, which conda rewrites.
     skip = {"PROMPT", "_CE_CONDA", "_CE_M"}
     for name, value in os.environ.items():
-        if name in merged or name in skip or name.startswith("CONDA"):
+        up = name.upper()
+        if up in upper_to_key or up in skip or up.startswith("CONDA"):
             continue
-        merged[name] = value
+        put(name, value)
 
     def expand(value: str) -> str:
         for _ in range(10):
             new = re.sub(
-                r"%([^%]+)%", lambda m: merged.get(m.group(1), m.group(0)), value
+                r"%([^%]+)%",
+                lambda m: merged[upper_to_key[m.group(1).upper()]]
+                if m.group(1).upper() in upper_to_key
+                else m.group(0),
+                value,
             )
             if new == value:
                 break

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import atexit
+import ipaddress
 import json
 import os
 import re
 import secrets
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote, urlsplit
@@ -262,6 +264,45 @@ def _run_stats_payload(
     }
 
 
+def _parse_allowed_ips(
+    raw: Sequence[str] | str | None,
+) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    if not raw:
+        return ()
+    if isinstance(raw, str):
+        items = [part.strip() for part in raw.replace(";", ",").split(",") if part.strip()]
+    elif isinstance(raw, (list, tuple, set)):
+        items = [str(item).strip() for item in raw if str(item).strip()]
+    else:
+        raise ValueError("allowed_ips must be a list of IP addresses or CIDR ranges")
+    networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    for item in items:
+        try:
+            networks.append(ipaddress.ip_network(item, strict=False))
+        except ValueError as exc:
+            raise ValueError(f"invalid IP/CIDR in allowed_ips: {item!r}") from exc
+    return tuple(networks)
+
+
+def _ip_allowed(
+    remote_addr: str | None,
+    networks: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...],
+) -> bool:
+    if not networks:
+        return True
+    if not remote_addr:
+        return False
+    try:
+        ip = ipaddress.ip_address(remote_addr.strip())
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if ip.is_loopback:
+        return True
+    return any(ip in net for net in networks)
+
+
 def create_app(
     *,
     database_path="var/scheduler.db",
@@ -271,6 +312,7 @@ def create_app(
     logs_path="var/logs",
     start_scheduler: bool = True,
     allow_insecure_remote_login: bool = False,
+    allowed_ips: Sequence[str] | str | None = None,
     language: str = "zh-CN",
     notifier_config_path=None,
     satellite_manager=None,
@@ -397,7 +439,22 @@ def create_app(
     app.extensions["update_service"] = update_service
 
     # /health is the watchdog probe and must stay reachable without a session.
+    allowed_networks = _parse_allowed_ips(allowed_ips)
     public_endpoints = {"static", "login_page", "api_login", "health"}
+
+    @app.before_request
+    def enforce_ip_allowlist():
+        if not allowed_networks:
+            return None
+        if _ip_allowed(request.remote_addr, allowed_networks):
+            return None
+        if request.path.startswith("/api/"):
+            return jsonify({"ok": False, "error": "access denied: IP not allowed"}), 403
+        return Response(
+            "403 Forbidden: client IP is not in allowed_ips",
+            status=403,
+            mimetype="text/plain; charset=utf-8",
+        )
 
     @app.before_request
     def require_login():
@@ -1143,7 +1200,7 @@ def create_app(
         if not account_service.can_create(g.current_user):
             raise AccessDenied("permission denied", 403)
         example_path = (
-            Path(__file__).resolve().parent.parent
+            Path(__file__).resolve().parent.parent.parent
             / "demo"
             / "examples"
             / "dagr_example_pipeline.yaml"
@@ -1288,8 +1345,18 @@ def create_app(
             raise ServiceError("crons must be a list")
         timezone_name = str(payload.get("timezone", "Asia/Shanghai")).strip()
         enabled = bool(payload.get("enabled", False))
+        cleaned_crons = [str(item).strip() for item in cron_expressions if str(item).strip()]
+        if not cleaned_crons and not enabled:
+            schedules.delete(workflow_name)
+            return jsonify({"ok": True, "next_run_time": None})
         schedules.update(workflow_name, cron_expressions, timezone_name, enabled)
         return jsonify({"ok": True, "next_run_time": schedules.next_run_time(workflow_name)})
+
+    @app.delete("/api/workflows/<workflow_name>/schedule")
+    def delete_schedule(workflow_name: str):
+        _require_permission(workflow_name, "edit")
+        schedules.delete(workflow_name)
+        return jsonify({"ok": True, "next_run_time": None})
 
     @app.get("/api/workflows/<workflow_name>/notifications")
     def workflow_notifications(workflow_name: str):

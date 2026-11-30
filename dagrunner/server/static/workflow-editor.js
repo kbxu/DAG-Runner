@@ -437,6 +437,9 @@ async function flushScheduleServerSync() {
   const schedule = editor.formModel.schedule;
   const crons = (schedule.crons || []).map(item => item.trim()).filter(Boolean);
   if (!crons.length) {
+    await api(`/api/workflows/${encodeURIComponent(editor.name)}/schedule`, {
+      method: 'DELETE',
+    });
     editor.scheduleDirty = false;
     return;
   }

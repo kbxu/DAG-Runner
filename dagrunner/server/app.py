@@ -117,26 +117,34 @@ def main(argv: list[str] | None = None) -> int:
     logs = Path(config.get("logs", "var/logs"))
     notifier_config = config.get("notifier_config")
     allow_insecure_remote_login = bool(config.get("allow_insecure_remote_login", False))
+    allowed_ips = config.get("allowed_ips") or []
     state_dir = _resolve_state_dir(db_config)
     satellite = _start_satellite_service(config, db_config)
-    app = create_app(
-        database_config=db_config,
-        state_dir=state_dir,
-        logs_path=logs,
-        allow_insecure_remote_login=allow_insecure_remote_login,
-        language=language,
-        notifier_config_path=Path(notifier_config) if notifier_config else None,
-        satellite_manager=satellite["manager"] if satellite else None,
-        satellite_url=satellite["url"] if satellite else "",
-        satellite_port=satellite["port"] if satellite else 7120,
-        satellite_fingerprint=satellite["fingerprint"] if satellite else "",
-        update_config=config.get("update") or {},
-        update_host=host,
-        update_port=port,
-        maintenance_config=config.get("maintenance") or {},
-    )
+    try:
+        app = create_app(
+            database_config=db_config,
+            state_dir=state_dir,
+            logs_path=logs,
+            allow_insecure_remote_login=allow_insecure_remote_login,
+            allowed_ips=allowed_ips,
+            language=language,
+            notifier_config_path=Path(notifier_config) if notifier_config else None,
+            satellite_manager=satellite["manager"] if satellite else None,
+            satellite_url=satellite["url"] if satellite else "",
+            satellite_port=satellite["port"] if satellite else 7120,
+            satellite_fingerprint=satellite["fingerprint"] if satellite else "",
+            update_config=config.get("update") or {},
+            update_host=host,
+            update_port=port,
+            maintenance_config=config.get("maintenance") or {},
+        )
+    except ValueError as exc:
+        raise SystemExit(f"配置错误: {exc}") from exc
     _install_signal_handlers(app)
     print(f"dag-runner service listening on http://{host}:{port}")
+    if allowed_ips:
+        formatted = ", ".join(allowed_ips) if isinstance(allowed_ips, list) else str(allowed_ips)
+        print(f"dag-runner IP allowlist enabled: {formatted} (+ loopback)")
     if allow_insecure_remote_login:
         print("warning: insecure remote HTTP login is enabled")
     serve(app, host=host, port=port, threads=threads)

@@ -214,10 +214,9 @@ function captureViewerLogScroll(view, taskName) {
   if (!box) return;
   const scroller = box.querySelector('.rv-log-scroll');
   if (!scroller) return;
-  const pre = scroller.querySelector('.rv-log-pre');
   view.logScroll.set(taskName, {
     top: scroller.scrollTop,
-    left: pre ? pre.scrollLeft : 0,
+    left: scroller.scrollLeft,
   });
 }
 
@@ -227,9 +226,10 @@ function restoreViewerLogScroll(view, taskName) {
   const box = document.querySelector(`#viewerSections .rv-log-box[data-log-task="${CSS.escape(taskName)}"]`);
   if (!box) return;
   const scroller = box.querySelector('.rv-log-scroll');
-  if (scroller) scroller.scrollTop = saved.top;
-  const pre = scroller?.querySelector('.rv-log-pre');
-  if (pre) pre.scrollLeft = saved.left;
+  if (scroller) {
+    scroller.scrollTop = saved.top;
+    scroller.scrollLeft = saved.left;
+  }
 }
 
 function renderViewerTaskCardHtml(view, row, graphTask, names) {
