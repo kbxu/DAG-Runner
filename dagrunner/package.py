@@ -6,8 +6,10 @@ and refuse online updates.
 """
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
+from urllib.parse import quote, urlsplit, urlunsplit
 
 
 class UpdateError(RuntimeError):
@@ -33,6 +35,50 @@ def _is_git_clone(root: Path) -> bool:
     return result.returncode == 0 and result.stdout.decode("utf-8", "replace").strip() == "true"
 
 
+def _remote_web_url(raw_url: str) -> str:
+    """Convert a git remote URL (SSH or HTTPS) to a browser-openable repo URL."""
+    url = str(raw_url or "").strip()
+    if not url:
+        return ""
+    # git@github.com:owner/repo.git -> https://github.com/owner/repo
+    scp = re.match(r"^(?:[^@]+@)?([A-Za-z0-9._-]+):(.+)$", url)
+    if scp and "://" not in url:
+        host, path = scp.group(1), scp.group(2).lstrip("/")
+        if path.endswith(".git"):
+            path = path[:-4]
+        return f"https://{host}/{path.rstrip('/')}"
+    parsed = urlsplit(url)
+    if parsed.scheme in ("http", "https", "ssh", "git"):
+        scheme = "http" if parsed.scheme == "http" else "https"
+        host = parsed.hostname or ""
+        if not host:
+            return ""
+        netloc = f"{host}:{parsed.port}" if parsed.port and parsed.scheme in ("http", "https") else host
+        path = parsed.path.rstrip("/")
+        if path.endswith(".git"):
+            path = path[:-4]
+        return urlunsplit((scheme, netloc, path, "", ""))
+    return ""
+
+
+def git_remote_commits_url(root: str | Path, remote: str = "origin", name: str = "main") -> str:
+    """Return ``<repo-web-url>/commits/<branch>/`` for the configured git remote."""
+    root = Path(root)
+    if not _is_git_clone(root):
+        return ""
+    try:
+        res = _git(root, "remote", "get-url", str(remote), timeout=5.0)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if res.returncode != 0:
+        return ""
+    base = _remote_web_url(res.stdout.decode("utf-8", "replace").strip())
+    if not base:
+        return ""
+    branch = quote(str(name or "main").strip() or "main", safe="/")
+    return f"{base}/commits/{branch}/"
+
+
 def git_branch_capability(root: str | Path) -> dict:
     """Cheap check used by satellites to advertise git-update support."""
     root = Path(root)
@@ -44,7 +90,11 @@ def git_branch_capability(root: str | Path) -> dict:
         return {"available": False, "reason": f"git_error: {exc}"}
     if result.returncode != 0:
         return {"available": False, "reason": "no_commits"}
-    return {"available": True, "reason": ""}
+    return {
+        "available": True,
+        "reason": "",
+        "local_sha": result.stdout.decode("utf-8", "replace").strip(),
+    }
 
 
 def git_branch_status(root: str | Path, remote: str = "origin", name: str = "main") -> dict:
@@ -62,6 +112,7 @@ def git_branch_status(root: str | Path, remote: str = "origin", name: str = "mai
         "dirty": False,
         "latest_subject": "",
         "latest_time": "",
+        "commits_url": git_remote_commits_url(root, remote=remote, name=name),
     }
     if not _is_git_clone(root):
         info["reason"] = "not_git"

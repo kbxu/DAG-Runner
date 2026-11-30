@@ -27,7 +27,7 @@ function openWorkflowViewer(kind, id) {
   workflowViewer = {
     kind, id, direction: 'TB', selected: null, data: null, tasks: [],
     request: 0, openTasks: new Set(), openLogs: new Set(), openSections: new Set(),
-    logCache: new Map(), pollTimer: null, initialized: false,
+    logCache: new Map(), logScroll: new Map(), pollTimer: null, initialized: false,
   };
   document.getElementById('viewerSummaryHost').addEventListener('click', onViewerSectionClick);
   const sections = document.getElementById('viewerSections');
@@ -42,7 +42,7 @@ function scheduleViewerPoll(view) {
   if (workflowViewer !== view || view.data?.run?.status !== 'RUNNING') return;
   view.pollTimer = setTimeout(() => {
     if (workflowViewer === view) refreshWorkflowViewer(true);
-  }, 2500);
+  }, 5000);
 }
 
 async function refreshWorkflowViewer(silent = false) {
@@ -80,13 +80,6 @@ async function refreshWorkflowViewer(silent = false) {
     renderViewerLeft(view);
     renderViewerFooter(view);
     renderViewerGraph();
-    // 仅刷新用户主动展开了内嵌日志预览且正在运行中的任务
-    for (const taskName of view.openLogs) {
-      const row = (data.tasks || []).find(item => item.task_name === taskName);
-      if (viewerTaskHasLog(row) && (!view.logCache.has(taskName) || row.status === 'RUNNING' || !silent)) {
-        loadViewerTaskLog(view, taskName, {silent: true});
-      }
-    }
     scheduleViewerPoll(view);
   } catch (error) {
     if (workflowViewer === view && view.request === request) {
@@ -96,6 +89,7 @@ async function refreshWorkflowViewer(silent = false) {
       } else if (!silent) {
         toast(`刷新失败：${error.message}`, true);
       }
+      scheduleViewerPoll(view);
     }
   } finally {
     view.refreshing = false;
@@ -189,6 +183,55 @@ function renderViewerSetupHtml(view) {
   </details>`;
 }
 
+function renderViewerLogBodyHtml(entry) {
+  if (!entry) {
+    return '<div class="rv-log-empty">点击展开预览前 300 行，或点击右侧「全屏」查看完整日志</div>';
+  }
+  if (entry.loading && !entry.text) {
+    return '<div class="rv-log-empty">正在加载日志…</div>';
+  }
+  if (entry.error) {
+    return `<div class="rv-log-empty error">日志加载失败：${esc(entry.error)}</div>`;
+  }
+  if (!entry.text) {
+    return '<div class="rv-log-empty">（日志内容为空）</div>';
+  }
+  const normalized = String(entry.text).replace(/\r\n/g, '\n');
+  let lineCount = 1;
+  for (let i = 0; i < normalized.length; i += 1) {
+    if (normalized.charCodeAt(i) === 10) lineCount += 1;
+  }
+  let numbers = '1';
+  for (let i = 2; i <= lineCount; i += 1) numbers += `\n${i}`;
+  const truncatedBar = entry.truncated
+    ? `<div class="rv-log-truncated">网页仅展示前 ${entry.shown} 行（共 ${entry.total} 行），未展示完整/最新日志，完整日志请下载</div>`
+    : '';
+  return `<div class="rv-log-scroll"><div class="rv-log-gutter" aria-hidden="true">${numbers}</div><pre class="rv-log-pre">${esc(normalized)}</pre></div>${truncatedBar}`;
+}
+
+function captureViewerLogScroll(view, taskName) {
+  const box = document.querySelector(`#viewerSections .rv-log-box[data-log-task="${CSS.escape(taskName)}"]`);
+  if (!box) return;
+  const scroller = box.querySelector('.rv-log-scroll');
+  if (!scroller) return;
+  const pre = scroller.querySelector('.rv-log-pre');
+  view.logScroll.set(taskName, {
+    top: scroller.scrollTop,
+    left: pre ? pre.scrollLeft : 0,
+  });
+}
+
+function restoreViewerLogScroll(view, taskName) {
+  const saved = view.logScroll.get(taskName);
+  if (!saved) return;
+  const box = document.querySelector(`#viewerSections .rv-log-box[data-log-task="${CSS.escape(taskName)}"]`);
+  if (!box) return;
+  const scroller = box.querySelector('.rv-log-scroll');
+  if (scroller) scroller.scrollTop = saved.top;
+  const pre = scroller?.querySelector('.rv-log-pre');
+  if (pre) pre.scrollLeft = saved.left;
+}
+
 function renderViewerTaskCardHtml(view, row, graphTask, names) {
   const name = row.task_name;
   const open = view.openTasks.has(name);
@@ -207,13 +250,7 @@ function renderViewerTaskCardHtml(view, row, graphTask, names) {
   const cachedLog = showLogBox ? view.logCache.get(name) : null;
   let logSectionHtml = '';
   if (showLogBox) {
-    const logBodyHtml = cachedLog
-      ? (cachedLog.loading && !cachedLog.text
-        ? '<div class="rv-log-empty">正在加载日志…</div>'
-        : (cachedLog.error
-          ? `<div class="rv-log-empty error">日志加载失败：${esc(cachedLog.error)}</div>`
-          : `<pre class="rv-log-pre">${esc(cachedLog.text || '（日志内容为空）')}</pre>`))
-      : '<div class="rv-log-empty">点击展开预览前 300 行，或点击右侧「全屏」查看完整日志</div>';
+    const logBodyHtml = renderViewerLogBodyHtml(cachedLog);
     const logMeta = cachedLog && typeof cachedLog.total === 'number'
       ? `<span class="rv-log-meta">${cachedLog.truncated ? `预览前 ${cachedLog.shown} / 共 ${cachedLog.total} 行` : `共 ${cachedLog.total} 行`}</span>`
       : '';
@@ -221,6 +258,7 @@ function renderViewerTaskCardHtml(view, row, graphTask, names) {
         <summary class="rv-log-head">
           <span class="rv-log-title"><span class="tf-head-caret">▶</span>运行日志${logMeta}</span>
           <span class="rv-log-actions">
+            <button type="button" class="button ghost small" data-rv-action="reload-log" data-task="${esc(name)}"${logOpen ? '' : ' disabled'}>${esc(t('刷新'))}</button>
             <button type="button" class="button ghost small" data-rv-action="fullscreen-log" data-task="${esc(name)}" data-label="${esc(title)}">全屏</button>
             <a class="button ghost small" data-rv-stop="1" href="/api/runs/${encodeURIComponent(view.id)}/tasks/${encodeURIComponent(name)}/log?download=1" download>下载</a>
           </span>
@@ -266,6 +304,7 @@ function renderViewerLeft(view) {
   if (!container || !view.data) return;
   if (summaryHost) summaryHost.innerHTML = renderViewerSummaryHtml(view);
   const prevScroll = container.scrollTop;
+  for (const taskName of view.openLogs) captureViewerLogScroll(view, taskName);
   const rows = view.data.tasks || [];
   const visibleRows = rows.filter(row => row.status !== 'SKIPPED');
   const graphByName = new Map((view.tasks || []).map(item => [item.name, item]));
@@ -278,6 +317,7 @@ function renderViewerLeft(view) {
   container.innerHTML = renderViewerSetupHtml(view)
     + `<div class="tf-panel tf-task-list-panel">${toolbar}<div class="tf-tasks">${cards || '<div class="tf-empty-tasks">暂无可展示的任务</div>'}</div></div>`;
   container.scrollTop = prevScroll;
+  for (const taskName of view.openLogs) restoreViewerLogScroll(view, taskName);
 }
 
 function renderViewerFooter(view) {
@@ -317,12 +357,16 @@ async function viewerRunAction(action) {
 
 async function loadViewerTaskLog(view, taskName, options = {}) {
   if (workflowViewer !== view) return;
+  captureViewerLogScroll(view, taskName);
   const prev = view.logCache.get(taskName);
+  const reloadBtn = document.querySelector(`#viewerSections .rv-log-box[data-log-task="${CSS.escape(taskName)}"] [data-rv-action="reload-log"]`);
+  if (reloadBtn) { reloadBtn.disabled = true; reloadBtn.setAttribute('aria-busy', 'true'); }
   view.logCache.set(taskName, {...(prev || {}), loading: true, error: null});
-  updateViewerTaskLogDom(view, taskName);
+  if (!prev?.text) updateViewerTaskLogDom(view, taskName);
   try {
     const data = await api(`/api/runs/${encodeURIComponent(view.id)}/tasks/${encodeURIComponent(taskName)}/log?offset=0&limit=300`);
     if (workflowViewer !== view) return;
+    captureViewerLogScroll(view, taskName);
     const lines = data.lines || [];
     view.logCache.set(taskName, {
       loading: false,
@@ -335,9 +379,17 @@ async function loadViewerTaskLog(view, taskName, options = {}) {
     updateViewerTaskLogDom(view, taskName);
   } catch (error) {
     if (workflowViewer !== view) return;
-    view.logCache.set(taskName, {loading: false, error: error.message, text: ''});
+    view.logCache.set(taskName, {loading: false, error: error.message, text: prev?.text || ''});
     updateViewerTaskLogDom(view, taskName);
     if (!options.silent) toast(error.message, true);
+  } finally {
+    if (workflowViewer === view) {
+      const btn = document.querySelector(`#viewerSections .rv-log-box[data-log-task="${CSS.escape(taskName)}"] [data-rv-action="reload-log"]`);
+      if (btn) {
+        btn.removeAttribute('aria-busy');
+        btn.disabled = !view.openLogs.has(taskName);
+      }
+    }
   }
 }
 
@@ -346,6 +398,7 @@ function updateViewerTaskLogDom(view, taskName) {
   if (!box) return;
   const entry = view.logCache.get(taskName);
   if (!entry) return;
+  captureViewerLogScroll(view, taskName);
   const metaHost = box.querySelector('.rv-log-title');
   if (metaHost) {
     const meta = typeof entry.total === 'number'
@@ -355,18 +408,8 @@ function updateViewerTaskLogDom(view, taskName) {
   }
   const body = box.querySelector('.rv-log-body');
   if (!body) return;
-  if (entry.loading && !entry.text) {
-    body.innerHTML = '<div class="rv-log-empty">正在加载日志…</div>';
-  } else if (entry.error) {
-    body.innerHTML = `<div class="rv-log-empty error">日志加载失败：${esc(entry.error)}</div>`;
-  } else {
-    body.innerHTML = `<pre class="rv-log-pre">${esc(entry.text || '（日志内容为空）')}</pre>`;
-    const row = (view.data?.tasks || []).find(item => item.task_name === taskName);
-    if (row?.status === 'RUNNING') {
-      const pre = body.querySelector('.rv-log-pre');
-      if (pre) pre.scrollTop = pre.scrollHeight;
-    }
-  }
+  body.innerHTML = renderViewerLogBodyHtml(entry);
+  restoreViewerLogScroll(view, taskName);
 }
 
 function onViewerSectionToggle(event) {
@@ -381,10 +424,13 @@ function onViewerSectionToggle(event) {
   }
   if (target.matches('details.rv-log-box')) {
     const taskName = target.dataset.logTask;
+    const reloadBtn = target.querySelector('[data-rv-action="reload-log"]');
+    if (reloadBtn) reloadBtn.disabled = !target.open;
     if (target.open) {
       view.openLogs.add(taskName);
       if (!view.logCache.has(taskName)) loadViewerTaskLog(view, taskName, {silent: true});
     } else {
+      captureViewerLogScroll(view, taskName);
       view.openLogs.delete(taskName);
     }
     return;
@@ -429,7 +475,9 @@ function onViewerSectionClick(event) {
     renderViewerLeft(view);
     syncViewerSelectionClasses(view);
   } else if (action === 'reload-log') {
-    loadViewerTaskLog(view, btn.dataset.task, {silent: false});
+    const taskName = btn.dataset.task;
+    if (!view.openLogs.has(taskName)) return;
+    loadViewerTaskLog(view, taskName, {silent: false});
   } else if (action === 'fullscreen-log') {
     showLog(view.id, btn.dataset.task, btn.dataset.label || btn.dataset.task);
   }

@@ -147,6 +147,10 @@ function updateSatelliteRows(satellites, busy) {
   }
   return entries.map(([alias, info]) => {
     const version = info.current_version || "—";
+    const satSha = info.sha || info.branch?.local_sha || "";
+    const satShaHtml = satSha
+      ? `<span class="mono update-commit-pill" title="${esc(satSha)}">${esc(satSha.slice(0, 8))}</span>`
+      : "";
     const online = info.online ? t("在线") : t("离线");
     const stateName = info.state || "";
     const message = info.message ? `<div class="update-satellite-message">${esc(info.message)}</div>` : "";
@@ -164,6 +168,7 @@ function updateSatelliteRows(satellites, busy) {
         ${checkbox}
         <span class="satellite-status ${info.online ? "online" : "offline"}">${esc(online)}</span>
         <span class="mono update-sat-ver">v${esc(version)}</span>
+        ${satShaHtml}
       </div>
       <div class="update-sat-meta">
         ${branchPill}
@@ -232,6 +237,16 @@ function updatePanelMarkup() {
   const wdBadge = wdOnline
     ? ""
     : `<span class="update-sat-cap no" title="${esc(t("未检测到主控看门狗；可取消勾选主控，仅更新卫星"))}">${esc(t("未启看门狗"))}</span>`;
+  const masterSha = updateBranch?.local_sha || data.branch?.local_sha || "";
+  const masterShaHtml = masterSha
+    ? `<span class="mono update-commit-pill" title="${esc(masterSha)}">${esc(masterSha.slice(0, 8))}</span>`
+    : "";
+  const commitsUrl = updateBranch?.commits_url || data.branch?.commits_url || "";
+  const hasAnyUpdate = Number(updateBranch?.behind || 0) > 0
+    || Object.values(satellites).some(info => info?.online && info?.state === "ready");
+  const commitsLinkHtml = commitsUrl && hasAnyUpdate
+    ? `<a class="update-commits-link" href="${esc(commitsUrl)}" target="_blank" rel="noopener noreferrer">${esc(t("查看提交记录"))} ↗</a>`
+    : "";
   return `<div class="update-panel" id="updatePanel">
     <div class="update-hero">
       <div class="update-hero-left">
@@ -242,6 +257,7 @@ function updatePanelMarkup() {
         </label>
         <div class="update-hero-ver-row">
           <b class="mono update-hero-ver">v${esc(current)}</b>
+          ${masterShaHtml}
           ${updateStateBadge(data.state)}
         </div>
         <div class="update-hero-ref mono">git pull · ${esc(branchRefText())}</div>
@@ -252,7 +268,10 @@ function updatePanelMarkup() {
     </div>
 
     <div class="update-diff-card tone-${esc(summary.tone)}">
-      <div class="update-diff-title">${esc(summary.title)}</div>
+      <div class="update-diff-head">
+        <div class="update-diff-title">${esc(summary.title)}</div>
+        ${commitsLinkHtml}
+      </div>
       ${summary.detail ? `<div class="update-diff-detail">${esc(summary.detail)}</div>` : ""}
     </div>
 
@@ -313,7 +332,11 @@ async function checkBranchUpdate(manual = false) {
       body: JSON.stringify({ target: "" }),
     });
     updateBranch = data.branch || {};
-    updateStatus = { ...updateStatus, target_version: data.target || "" };
+    updateStatus = {
+      ...updateStatus,
+      target_version: data.target || "",
+      satellites: data.satellites || updateStatus.satellites || {},
+    };
     if (manual) {
       toast(updateBranch.behind > 0
         ? t("落后 {count} 个提交", { count: updateBranch.behind })

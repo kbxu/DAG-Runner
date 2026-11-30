@@ -660,7 +660,7 @@ function taskCardHtml(model, task, index, options = {}) {
     ? `<div class="tf-cond-bar">
         <div class="tf-cond-basis">
           <span class="subhead-inline">判断依据</span>
-          <div class="tf-chips">${task.depends.length ? task.depends.map(id => `<span class="tf-chip">${esc(names[id] || id)}</span>`).join('') : '<span class="tf-note warn">需至少选择 1 个依赖</span>'}</div>
+          <div class="tf-chips">${task.depends.length ? task.depends.map(id => `<span class="tf-chip" data-ref-task="${esc(id)}">${esc(names[id] || id)}</span>`).join('') : '<span class="tf-note warn">需至少选择 1 个依赖</span>'}</div>
         </div>
         <label class="tf-cond-relation"><span>关系</span>
           <select data-field="relation" data-task="${esc(task.name)}"${disabled}>
@@ -882,6 +882,37 @@ async function syncFormToServer(throwOnError = false) {
   }
 }
 
+function syncTaskTitleReferences(task) {
+  const editor = workflowEditor;
+  if (!editor || !editor.formModel || !task) return;
+  const taskId = task.name;
+  const escapedId = CSS.escape(taskId);
+  const label = task.description || taskId;
+  const titleEl = document.querySelector(`#taskFormPanel details.tf-task[data-task="${escapedId}"] .tf-title`);
+  if (titleEl) titleEl.textContent = task.description || '（未命名任务）';
+  // 同步更新其他任务卡片里依赖/分支复选框中的任务标题
+  document.querySelectorAll(`#taskFormPanel .tf-checklist input[type="checkbox"][value="${escapedId}"]`).forEach(box => {
+    const optName = box.closest('label')?.querySelector('.tf-opt-name');
+    if (optName) optName.textContent = label;
+  });
+  // 同步更新条件任务「判断依据」芯片中的任务标题
+  document.querySelectorAll(`#taskFormPanel .tf-chip[data-ref-task="${escapedId}"]`).forEach(chip => {
+    chip.textContent = label;
+  });
+  // 同步更新依赖了当前任务的其他任务卡片头部摘要（← 依赖...）
+  const names = Object.fromEntries(editor.formModel.tasks.map(item => [item.name, item.description || item.name]));
+  for (const other of editor.formModel.tasks) {
+    if (!Array.isArray(other.depends) || !other.depends.includes(taskId)) continue;
+    const depsEl = document.querySelector(`#taskFormPanel details.tf-task[data-task="${CSS.escape(other.name)}"] .tf-deps-text`);
+    if (depsEl) {
+      const depsText = other.depends.map(id => names[id] || id).join('、');
+      depsEl.textContent = `← ${depsText}`;
+      depsEl.title = `依赖：${depsText}`;
+    }
+  }
+  if (editor.selectedTask === taskId) refreshInsertButtons();
+}
+
 function onTaskFormInput(event) {
   const editor = workflowEditor;
   if (!editor || !editor.formModel) return;
@@ -906,8 +937,7 @@ function onTaskFormInput(event) {
   } else if (task) {
     if (field === 'title') {
       task.description = event.target.value;
-      const title = document.querySelector(`details.tf-task[data-task="${CSS.escape(task.name)}"] .tf-title`);
-      if (title) title.textContent = task.description || '（未命名任务）';
+      syncTaskTitleReferences(task);
       renderDraftPreviewFromModel(editor);
     } else if (field === 'task-timeout') {
       const raw = String(event.target.value ?? '').trim();
@@ -937,7 +967,11 @@ function onTaskFormChange(event) {
   const task = editor.formModel.tasks.find(item => item.name === event.target.dataset.task);
   if (!field || !task) return;
   const byName = new Map(editor.formModel.tasks.map(item => [item.name, item]));
-  if (field === 'enabled') {
+  if (field === 'title') {
+    task.description = event.target.value;
+    syncTaskTitleReferences(task);
+    renderDraftPreviewFromModel(editor);
+  } else if (field === 'enabled') {
     task.enabled = event.target.checked;
     renderTaskForm();
     renderDraftPreviewFromModel(editor);

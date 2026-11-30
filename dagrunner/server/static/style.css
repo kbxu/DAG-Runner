@@ -131,8 +131,8 @@ h2 { margin: 0; font-size: 17px; }
 .run-stat b { color: var(--ink); font-size: 13px; font-weight: 650; }
 .run-stat-success b { color: #15803d; }
 .run-stat-success.active { border-color: #16a34a; background: #ecfdf3; color: #15803d; box-shadow: 0 0 0 2px #16a34a22; }
-.run-stat-running b { color: #c2410c; }
-.run-stat-running.active { border-color: #f97316; background: #fff7ed; color: #c2410c; box-shadow: 0 0 0 2px #f9731622; }
+.run-stat-running b { color: #1d4ed8; }
+.run-stat-running.active { border-color: #3b82f6; background: #eff6ff; color: #1d4ed8; box-shadow: 0 0 0 2px #3b82f622; }
 .run-stat-failed b { color: #dc2626; }
 .run-stat-failed.active { border-color: #f04438; background: #fef2f2; color: #b42318; box-shadow: 0 0 0 2px #f0443822; }
 .table-wrap { overflow-x: auto; }
@@ -188,7 +188,7 @@ tbody tr:hover { background: #fbfcfc; }
 .SUCCESS { color: #15803d; background: #ecfdf3; }
 .enabled { color: #1d4ed8; background: #eff6ff; }
 .FAILED { color: #b42318; background: #fef2f2; }
-.RUNNING { color: #c2410c; background: #fff7ed; }
+.RUNNING { color: #1d4ed8; background: #eff6ff; }
 .PENDING { color: #475467; background: #f1f5f9; }
 .SKIPPED, .disabled { color: #667085; background: #f2f4f7; }
 .handled-note { margin-top: 4px; color: var(--teal-dark); font-size: 10px; white-space: nowrap; }
@@ -452,7 +452,10 @@ details.rv-log-box[open] > .rv-log-head .tf-head-caret { transform: rotate(90deg
 .rv-log-meta { font-weight: 500; color: #667085; }
 .rv-log-actions { display: inline-flex; align-items: center; gap: 4px; }
 .rv-log-actions .button { padding: 2px 7px; font-size: 10.5px; text-decoration: none; }
-.rv-log-pre { margin: 0; padding: 8px 10px; max-height: 240px; min-height: 60px; overflow: auto; background: #0f1c2e; color: #e2e8f0; font: 11.5px/1.5 "Cascadia Code", Consolas, "Microsoft YaHei", monospace; white-space: pre-wrap; word-break: break-word; border-radius: 0; }
+.rv-log-scroll { display: flex; align-items: stretch; max-height: 240px; min-height: 60px; overflow-y: auto; overflow-x: hidden; background: #0f1c2e; }
+.rv-log-gutter { flex: 0 0 auto; min-width: 38px; padding: 8px 6px; text-align: right; color: #64748b; background: #0b1524; border-right: 1px solid #1e293b; font: 11.5px/18px "Cascadia Code", Consolas, "Microsoft YaHei", monospace; white-space: pre; user-select: none; box-sizing: border-box; }
+.rv-log-pre { flex: 1 1 auto; min-width: 0; margin: 0; padding: 8px 10px; overflow-x: auto; overflow-y: hidden; background: transparent; color: #e2e8f0; font: 11.5px/18px "Cascadia Code", Consolas, "Microsoft YaHei", monospace; white-space: pre; border-radius: 0; }
+.rv-log-truncated { padding: 5px 10px; border-top: 1px solid #1e293b; background: #162336; color: #cbd5e1; font-size: 11px; line-height: 1.4; }
 .rv-log-empty { padding: 12px 10px; color: #667085; font-size: 11.5px; background: #fcfcfd; }
 .rv-log-empty.error { color: #b42318; background: #fef2f2; }
 @media (max-width: 760px) {
@@ -508,8 +511,8 @@ details.rv-log-box[open] > .rv-log-head .tf-head-caret { transform: rotate(90deg
 .dag-node-runner { fill: #eef4ff; stroke: #c7d7fe; }
 .dag-node-runner-text { fill: #3538cd; font: 700 9px Inter, "Segoe UI", sans-serif; }
 .dag-run-node { cursor: default; }
-.dag-status-running rect, .status-running { fill: #fff7ed; stroke: #f97316; }
-.dag-status-running circle { fill: #ea580c; }
+.dag-status-running rect, .status-running { fill: #eff6ff; stroke: #3b82f6; }
+.dag-status-running circle { fill: #2563eb; }
 .dag-status-success rect, .status-success { fill: #ecfdf3; stroke: #12b76a; }
 .dag-status-success circle { fill: #16a34a; }
 .dag-status-failed rect, .status-failed { fill: #fef2f2; stroke: #f04438; }
@@ -690,7 +693,11 @@ details.rv-log-box[open] > .rv-log-head .tf-head-caret { transform: rotate(90deg
 .update-hero-ver { font-size: 18px; color: var(--navy); letter-spacing: -.01em; }
 .update-hero-ref { font-size: 11px; color: var(--muted); }
 .update-diff-card { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border-radius: 9px; border: 1px solid var(--line); background: var(--surface-soft); }
+.update-diff-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .update-diff-title { font-size: 12.5px; font-weight: 700; color: var(--ink); }
+.update-commits-link { font-size: 11.5px; font-weight: 650; color: #1d4ed8; text-decoration: none; white-space: nowrap; }
+.update-commits-link:hover { text-decoration: underline; }
+.update-commit-pill { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 5px; border: 1px solid var(--line); background: var(--surface-soft); color: var(--muted); font-size: 11px; font-weight: 600; }
 .update-diff-detail { font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
 .update-diff-card.tone-ready { border-color: #93c5fd; background: #eff6ff; }
 .update-diff-card.tone-ready .update-diff-title { color: #1d4ed8; }

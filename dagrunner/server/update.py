@@ -25,7 +25,13 @@ from pathlib import Path
 
 from .. import __version__
 from ..install import read_state, repo_root, write_state
-from ..package import UpdateError, git_branch_status, git_branch_sync
+from ..package import (
+    UpdateError,
+    git_branch_capability,
+    git_branch_status,
+    git_branch_sync,
+    git_remote_commits_url,
+)
 
 
 def _now() -> str:
@@ -56,6 +62,7 @@ class UpdateService:
         self.verify_host = verify_host or "127.0.0.1"
         self.verify_port = int(verify_port or 0)
         self._lock = threading.RLock()
+        self._last_remote_sha = ""
         self._state = read_state(self.root)
         if not isinstance(self._state, dict):
             self._state = {}
@@ -78,6 +85,57 @@ class UpdateService:
         name = str(section.get("name", "main")).strip() or "main"
         return remote, name
 
+    def _live_satellites(self, remote_sha: str = "") -> dict[str, dict]:
+        effective_remote = str(remote_sha or self._last_remote_sha or "").strip()
+        saved_sats = self._state.get("satellites") or {}
+        satellites: dict[str, dict] = {
+            alias: dict(info)
+            for alias, info in saved_sats.items()
+            if isinstance(info, dict)
+        }
+        for config in self.database.list_satellites():
+            prev = dict(satellites.get(config.alias) or {})
+            is_online = config.status == "online"
+            try:
+                branch_meta = json.loads(config.branch_info) if config.branch_info else {}
+            except (TypeError, ValueError):
+                branch_meta = {}
+            if not isinstance(branch_meta, dict):
+                branch_meta = {}
+            sat_sha = str(branch_meta.get("local_sha") or prev.get("sha") or "").strip()
+            # 卫星重新上线后，清掉上次更新时因离线留下的「已跳过」历史提示。
+            if is_online and prev.get("state") == "skipped" and not prev.get("online"):
+                prev["state"] = ""
+                prev["message"] = ""
+            # 检查到远端最新提交后，按卫星当前 HEAD 提交对比是否需要更新，避免残留旧的「本地已是最新」。
+            if (
+                is_online
+                and effective_remote
+                and branch_meta.get("available", True)
+                and prev.get("state") not in ("updating", "restarting")
+            ):
+                if sat_sha and sat_sha == effective_remote:
+                    prev["state"] = "up_to_date"
+                    prev["message"] = f"本地已是最新 ({sat_sha[:8]})"
+                else:
+                    prev["state"] = "ready"
+                    prev["message"] = (
+                        f"当前 {sat_sha[:8]}，远端 {effective_remote[:8]}，可更新"
+                        if sat_sha
+                        else f"远端最新 {effective_remote[:8]}，可勾选同步更新"
+                    )
+            prev["online"] = is_online
+            if config.agent_version:
+                prev["current_version"] = config.agent_version
+            else:
+                prev.setdefault("current_version", "")
+            if sat_sha:
+                prev["sha"] = sat_sha
+            if branch_meta:
+                prev["branch"] = branch_meta
+            satellites[config.alias] = prev
+        return satellites
+
     def status(self) -> dict:
         with self._lock:
             remote, name = self._branch_config()
@@ -87,25 +145,8 @@ class UpdateService:
                 wd_active = is_active(self.root, "master")
             except Exception:  # noqa: BLE001
                 wd_active = False
-            saved_sats = self._state.get("satellites") or {}
-            satellites: dict[str, dict] = {
-                alias: dict(info)
-                for alias, info in saved_sats.items()
-                if isinstance(info, dict)
-            }
-            for config in self.database.list_satellites():
-                prev = dict(satellites.get(config.alias) or {})
-                is_online = config.status == "online"
-                # 卫星重新上线后，清掉上次更新时因离线留下的「已跳过」历史提示。
-                if is_online and prev.get("state") == "skipped" and not prev.get("online"):
-                    prev["state"] = ""
-                    prev["message"] = ""
-                prev["online"] = is_online
-                if config.agent_version:
-                    prev["current_version"] = config.agent_version
-                else:
-                    prev.setdefault("current_version", "")
-                satellites[config.alias] = prev
+            satellites = self._live_satellites()
+            cap = git_branch_capability(self.root)
             return {
                 "enabled": bool(self.config.get("enabled", True)),
                 "active": self.active,
@@ -118,7 +159,9 @@ class UpdateService:
                 "watchdog_active": wd_active,
                 "branch": {
                     "configured": {"remote": remote, "name": name},
-                    "available": (self.root / ".git").exists(),
+                    "available": bool(cap.get("available")),
+                    "local_sha": str(cap.get("local_sha") or ""),
+                    "commits_url": git_remote_commits_url(self.root, remote=remote, name=name),
                 },
             }
 
@@ -145,15 +188,19 @@ class UpdateService:
         del source_name  # Only git branch mode is supported.
         with self._lock:
             info = self.branch_status()
+            remote_sha = str(info.get("remote_sha") or "")
+            if remote_sha:
+                self._last_remote_sha = remote_sha
             target = str(expected_sha or "").strip()
-            if target and info.get("available") and target != info.get("remote_sha"):
+            if target and info.get("available") and target != remote_sha:
                 raise UpdateError("远端分支已变化，请重新检查更新")
             return {
                 "source": "branch",
                 "current": __version__,
-                "latest": str(info.get("remote_sha") or ""),
+                "latest": remote_sha,
                 "target": target,
                 "branch": info,
+                "satellites": self._live_satellites(remote_sha),
             }
 
     # -- preflight ---------------------------------------------------------
@@ -357,6 +404,7 @@ class UpdateService:
                     **base,
                     "state": str(reply.get("state") or ("restarting" if ok else "failed")),
                     "message": str(reply.get("message") or ""),
+                    "sha": str(reply.get("sha") or reply.get("new_sha") or ""),
                 }
             except Exception as exc:  # noqa: BLE001 - report per satellite
                 results[config.alias] = {

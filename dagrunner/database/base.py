@@ -1370,6 +1370,24 @@ class BaseStateDatabase:
             rows = connection.execute(sql, parameters).fetchall()
         return {row["status"]: int(row["count"]) for row in rows}
 
+    def run_status_counts(
+        self, since: str, workflow_keys: Sequence[str] | None = None
+    ) -> dict[str, int]:
+        """Count workflow_runs per status (recent window, always including active RUNNING runs)."""
+        sql = """SELECT status, COUNT(*) AS count FROM workflow_runs
+                   WHERE (status = 'RUNNING' OR (start_time IS NOT NULL AND start_time >= ?))"""
+        parameters: list[object] = [since]
+        if workflow_keys is not None:
+            if not workflow_keys:
+                return {}
+            placeholders = ", ".join("?" for _ in workflow_keys)
+            sql += f" AND workflow_name IN ({placeholders})"
+            parameters.extend(workflow_keys)
+        sql += " GROUP BY status"
+        with self.connect() as connection:
+            rows = connection.execute(sql, parameters).fetchall()
+        return {row["status"]: int(row["count"]) for row in rows}
+
     def list_runs(self, workflow_name: str, limit: int = 20) -> list[Row]:
         with self.connect() as connection:
             return connection.execute(

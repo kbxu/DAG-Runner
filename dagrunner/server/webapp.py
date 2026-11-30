@@ -253,13 +253,12 @@ def _run_stats_payload(
     since = (
         datetime.now().astimezone() - timedelta(hours=hours)
     ).isoformat(timespec="milliseconds")
-    counts = database.task_status_counts(since, workflow_keys)
+    counts = database.run_status_counts(since, workflow_keys)
     return {
         "window_hours": hours,
         "success": counts.get("SUCCESS", 0),
         "running": counts.get("RUNNING", 0),
         "failed": counts.get("FAILED", 0),
-        "skipped": counts.get("SKIPPED", 0),
     }
 
 
