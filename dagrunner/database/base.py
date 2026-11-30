@@ -1883,7 +1883,30 @@ class BaseStateDatabase:
                        WHERE run_id = ?""",
                     (now, message, run_id),
                 )
+                connection.execute(
+                    """UPDATE satellite_jobs SET status = 'failed', finished_time = ?, error_message = ?
+                       WHERE run_id = ? AND status IN ('pending', 'running')""",
+                    (now, message, run_id),
+                )
         return len(run_ids)
+
+    def mark_orphaned_satellite_jobs(self) -> int:
+        """Close satellite_jobs still pending/running whose parent workflow_run is no longer RUNNING."""
+        now = local_now()
+        message = "parent run no longer active; recovered orphaned satellite job"
+        with self.connect() as connection:
+            cursor = connection.execute(
+                """UPDATE satellite_jobs
+                      SET status = 'failed', finished_time = ?, error_message = ?
+                    WHERE status IN ('pending', 'running')
+                      AND NOT EXISTS (
+                          SELECT 1 FROM workflow_runs wr
+                           WHERE wr.run_id = satellite_jobs.run_id
+                             AND wr.status = 'RUNNING'
+                      )""",
+                (now, message),
+            )
+            return int(cursor.rowcount or 0)
 
     def running_workflow_names(self) -> list[str]:
         with self.connect() as connection:

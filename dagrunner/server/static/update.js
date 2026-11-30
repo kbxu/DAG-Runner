@@ -10,17 +10,21 @@ let updateTargetSatellitesInit = false;
 
 function knownSatellites(status) {
   const merged = {};
-  for (const config of (typeof satelliteConfigs !== "undefined" ? satelliteConfigs : [])) {
-    merged[config.alias] = {
-      current_version: config.status?.agent_version || "",
-      online: config.status?.status === "online",
-      state: "",
-      message: "",
-      branch: config.status?.branch || null,
-    };
-  }
   for (const [alias, info] of Object.entries(status?.satellites || {})) {
-    merged[alias] = { ...(merged[alias] || {}), ...info };
+    merged[alias] = { ...info };
+  }
+  for (const config of (typeof satelliteConfigs !== "undefined" ? satelliteConfigs : [])) {
+    const prev = merged[config.alias] || {};
+    const isOnline = config.status?.status === "online";
+    const staleOfflineSkip = isOnline && prev.state === "skipped" && !prev.online;
+    merged[config.alias] = {
+      ...prev,
+      current_version: config.status?.agent_version || prev.current_version || "",
+      online: isOnline,
+      state: staleOfflineSkip ? "" : (prev.state || ""),
+      message: staleOfflineSkip ? "" : (prev.message || ""),
+      branch: config.status?.branch || prev.branch || null,
+    };
   }
   return merged;
 }
@@ -287,6 +291,11 @@ function openUpdateSettings() {
   updateTargetMasterTouched = false;
   updateTargetSatellitesInit = false;
   renderUpdateModal();
+  if (typeof loadSatellites === "function") {
+    Promise.resolve(loadSatellites()).then(() => {
+      if (updateModalVisible()) renderUpdateModal();
+    });
+  }
   refreshUpdateStatus();
   checkBranchUpdate(false);
 }
@@ -335,7 +344,7 @@ async function applyUpdate() {
   const detail = includeMaster
     ? t("将对 {targets} 执行 git pull --ff-only 并通过看门狗重启。", { targets: parts.join(" + ") })
     : t("仅对所选卫星（{sats}）执行 git pull --ff-only 并重启，主控保持运行不重启。", { sats: satellites.join(", ") });
-  if (!await confirmDelete(t("同步 {ref} 分支？", { ref }), detail)) return;
+  if (!await confirmDialog(t("同步 {ref} 分支？", { ref }), detail, { confirmText: t("确认") })) return;
   updateApplying = true;
   if (updateModalVisible()) renderUpdateModal();
   try {

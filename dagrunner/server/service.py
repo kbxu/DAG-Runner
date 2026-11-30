@@ -299,6 +299,7 @@ class ExecutionService:
             except AlreadyRunningError:
                 # A CLI or another service instance still owns this run; it is not orphaned.
                 continue
+        self.database.mark_orphaned_satellite_jobs()
         return recovered
 
     def cancel_all(self) -> None:

@@ -87,6 +87,25 @@ class UpdateService:
                 wd_active = is_active(self.root, "master")
             except Exception:  # noqa: BLE001
                 wd_active = False
+            saved_sats = self._state.get("satellites") or {}
+            satellites: dict[str, dict] = {
+                alias: dict(info)
+                for alias, info in saved_sats.items()
+                if isinstance(info, dict)
+            }
+            for config in self.database.list_satellites():
+                prev = dict(satellites.get(config.alias) or {})
+                is_online = config.status == "online"
+                # 卫星重新上线后，清掉上次更新时因离线留下的「已跳过」历史提示。
+                if is_online and prev.get("state") == "skipped" and not prev.get("online"):
+                    prev["state"] = ""
+                    prev["message"] = ""
+                prev["online"] = is_online
+                if config.agent_version:
+                    prev["current_version"] = config.agent_version
+                else:
+                    prev.setdefault("current_version", "")
+                satellites[config.alias] = prev
             return {
                 "enabled": bool(self.config.get("enabled", True)),
                 "active": self.active,
@@ -95,7 +114,7 @@ class UpdateService:
                 "message": self._state.get("message", ""),
                 "started": self._state.get("started", ""),
                 "updated": self._state.get("updated", ""),
-                "satellites": self._state.get("satellites") or {},
+                "satellites": satellites,
                 "watchdog_active": wd_active,
                 "branch": {
                     "configured": {"remote": remote, "name": name},
@@ -146,6 +165,7 @@ class UpdateService:
         running = sorted(self.database.running_workflow_names())
         if running:
             raise UpdateError(f"有未完成的运行记录，无法更新：{', '.join(running)}")
+        self.database.mark_orphaned_satellite_jobs()
         busy = [
             str(job["job_id"])
             for job in self.database.list_satellite_jobs(limit=500)
@@ -224,6 +244,7 @@ class UpdateService:
                 latest_subject = str(info.get("latest_subject") or "")
             else:
                 # Satellite-only update: only block if target satellites have busy jobs.
+                self.database.mark_orphaned_satellite_jobs()
                 busy = [
                     str(job["job_id"])
                     for job in self.database.list_satellite_jobs(limit=500)
