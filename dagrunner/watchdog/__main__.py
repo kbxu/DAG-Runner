@@ -29,25 +29,31 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--role", choices=("master", "satellite"), required=True)
     parser.add_argument("--root", type=Path, default=None, help="仓库根目录（含 var/）")
     parser.add_argument("--config", type=Path, default=None, help="角色配置文件")
-    parser.add_argument(
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument(
+        "--start",
+        action="store_true",
+        help="启动看门狗并守护子服务（默认行为）",
+    )
+    action.add_argument(
         "--status",
         action="store_true",
         help="打印看门狗状态 JSON 后退出",
+    )
+    action.add_argument(
+        "--restart",
+        action="store_true",
+        help="通知运行中的看门狗重启子服务",
+    )
+    action.add_argument(
+        "--stop",
+        action="store_true",
+        help="通知运行中的看门狗优雅停止子服务并退出",
     )
     parser.add_argument(
         "--once",
         action="store_true",
         help="只拉起一次并校验，不进入守护循环",
-    )
-    parser.add_argument(
-        "--restart",
-        action="store_true",
-        help="通知运行中的看门狗重启子服务",
-    )
-    parser.add_argument(
-        "--stop",
-        action="store_true",
-        help="通知运行中的看门狗优雅停止子服务并退出",
     )
     return parser
 

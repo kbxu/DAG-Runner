@@ -42,24 +42,62 @@ python -m dagrunner.server.auth --generate   # 生成 admin 初始密码（仅�
 
 ### 4. 启动、停止、重启与更新
 
+#### 方式一：Watchdog 守护模式（推荐）
+
+默认推荐通过看门狗守护主服务或卫星节点（崩溃自动退避重启、假死探活、支持在线更新接管）：
+
 ```bash
-# 启动（默认通过 watchdog 守护主服务，访问 http://127.0.0.1:7119）
+# 1) 启动（方式 A：使用封装脚本，自动写日志；访问 http://127.0.0.1:7119）
 bash var/start.sh                                      # Windows: var\start.bat
+# 卫星节点：bash var/start-satellite.sh                 # Windows: var\start-satellite.bat
 
-# 查看看门狗与主服务状态
+# 1) 启动（方式 B：直接通过命令行启动 watchdog）
+python -m dagrunner.watchdog --start --role master
+# 卫星节点：python -m dagrunner.watchdog --start --role satellite
+
+# 2) 查看看门狗与服务状态（含 watchdog_pid / child_pid）
 python -m dagrunner.watchdog --status --role master
+# 卫星节点：python -m dagrunner.watchdog --status --role satellite
 
-# 重启主服务
+# 3) 重启服务
 python -m dagrunner.watchdog --restart --role master
+# 卫星节点：python -m dagrunner.watchdog --restart --role satellite
 
-# 优雅停止主服务并退出看门狗
+# 4) 优雅停止服务并退出看门狗（也可用 var/examples/stop.example.{sh,bat}）
 python -m dagrunner.watchdog --stop --role master
+# 卫星节点：python -m dagrunner.watchdog --stop --role satellite
+# 或使用脚本：bash var/stop.sh                          # Windows: var\stop.bat
+# 卫星节点：bash var/stop-satellite.sh                  # Windows: var\stop-satellite.bat
 
-# 在线拉取代码并重启（也可在 Web 右上角「设置 → 更新」中操作）
+# 5) 在线拉取代码并重启（也可在 Web 右上角「设置 → 更新」中操作）
 python -m dagrunner.server.update --role master
+# 卫星节点：python -m dagrunner.server.update --role satellite
 ```
 
-> 卫星节点部署方式相同：复制 `var/examples/satellite.example.yaml` 和 `var/examples/start-satellite.example.sh`（或 `.bat`）到 `var/`，用 `bash var/start-satellite.sh` 启动，运维命令将 `--role master` 改为 `--role satellite` 即可。
+> 卫星节点部署方式相同：复制 `var/examples/satellite.example.yaml`、`start-satellite.example.{sh,bat}` 和 `stop-satellite.example.{sh,bat}` 到 `var/`，运维命令将 `--role master` 改为 `--role satellite` 即可。
+
+#### 方式二：非 Watchdog 模式（直接运行）
+
+适合本地调试或已由 systemd / Supervisor / NSSM 等外部进程管理器托管的场景（若在 `var/config.yaml` 中设置 `watchdog.enabled: false`，执行 `var/start.sh` 也会自动回落到直接启动）：
+
+```bash
+# 直接启动主服务
+python -m dagrunner.server --config var/config.yaml
+
+# 直接启动卫星节点
+python -m dagrunner.satellite --config var/satellite.yaml
+```
+
+- **停止**：前台运行直接按 `Ctrl + C` 优雅退出；后台运行直接向对应进程发送终止信号（见下文）。
+
+#### 手动 kill 进程说明（Linux / Windows）
+
+| 运行模式 | 应该杀哪个进程 | Linux / macOS 命令 | Windows 命令 |
+| --- | --- | --- | --- |
+| **Watchdog 模式** | **杀 `watchdog_pid`（`dagrunner.watchdog`）**<br>不要只杀 `child_pid`，否则看门狗会自动重新拉起子服务 | 优先 `python -m dagrunner.watchdog --stop --role master`<br>手动：`kill <watchdog_pid>`（发送 `SIGTERM`，看门狗会自动清理子进程；**避免直接 `kill -9`**，否则需连同 `child_pid` 一起杀） | 优先 `python -m dagrunner.watchdog --stop --role master`<br>手动：`taskkill /PID <watchdog_pid> /T /F`（务必加 `/T` 连同子进程树一起终止） |
+| **非 Watchdog 模式** | 直接杀 `dagrunner.server` 或 `dagrunner.satellite` 进程 | `pgrep -af "dagrunner\.(server\|satellite)"`<br>`kill <PID>`（强制：`kill -9 <PID>`） | PowerShell 查 PID：<br>`Get-CimInstance Win32_Process -Filter "Name='python.exe'" \| Select-Object ProcessId, CommandLine`<br>终止：`taskkill /PID <PID> /T /F` |
+
+> Watchdog 模式下可通过 `python -m dagrunner.watchdog --status --role master`（或查看 `var/watchdog-master.json` / `var/watchdog-satellite.json`）直接获取准确的 `watchdog_pid` 和 `child_pid`。
 
 ## 模块说明
 

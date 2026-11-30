@@ -42,24 +42,62 @@ python -m dagrunner.server.auth --generate   # Generates the initial admin passw
 
 ### 4. Start, Stop, Restart & Update
 
+#### Option 1: Watchdog Mode (Recommended)
+
+Running behind the built-in watchdog is recommended for automatic crash backoff restarts, health checks, and online update handoffs:
+
 ```bash
-# Start (supervised by watchdog by default; Web UI at http://127.0.0.1:7119)
+# 1) Start (Option A: via wrapper script with log tee; Web UI at http://127.0.0.1:7119)
 bash var/start.sh                                      # Windows: var\start.bat
+# Satellite: bash var/start-satellite.sh               # Windows: var\start-satellite.bat
 
-# Check watchdog and master status
+# 1) Start (Option B: launch watchdog directly from CLI)
+python -m dagrunner.watchdog --start --role master
+# Satellite: python -m dagrunner.watchdog --start --role satellite
+
+# 2) Check watchdog and service status (includes watchdog_pid / child_pid)
 python -m dagrunner.watchdog --status --role master
+# Satellite: python -m dagrunner.watchdog --status --role satellite
 
-# Restart the master service
+# 3) Restart the service
 python -m dagrunner.watchdog --restart --role master
+# Satellite: python -m dagrunner.watchdog --restart --role satellite
 
-# Gracefully stop the master service and exit the watchdog
+# 4) Gracefully stop the service and exit the watchdog (or use var/examples/stop.example.{sh,bat})
 python -m dagrunner.watchdog --stop --role master
+# Satellite: python -m dagrunner.watchdog --stop --role satellite
+# Or via script: bash var/stop.sh                      # Windows: var\stop.bat
+# Satellite: bash var/stop-satellite.sh                # Windows: var\stop-satellite.bat
 
-# Pull latest code and restart (also available in Web UI under Settings → Update)
+# 5) Pull latest code and restart (also available in Web UI under Settings → Update)
 python -m dagrunner.server.update --role master
+# Satellite: python -m dagrunner.server.update --role satellite
 ```
 
-> Deploying a satellite node follows the same steps: copy `var/examples/satellite.example.yaml` and `var/examples/start-satellite.example.sh` (or `.bat`) into `var/`, start with `bash var/start-satellite.sh`, and replace `--role master` with `--role satellite` in the commands above.
+> Deploying a satellite node follows the same steps: copy `var/examples/satellite.example.yaml`, `start-satellite.example.{sh,bat}`, and `stop-satellite.example.{sh,bat}` into `var/`, and replace `--role master` with `--role satellite` in the commands above.
+
+#### Option 2: Direct Mode (Without Watchdog)
+
+Useful for local debugging or when managed by an external supervisor such as systemd, Supervisor, or NSSM (setting `watchdog.enabled: false` in `var/config.yaml` also makes `var/start.sh` fall back to direct mode):
+
+```bash
+# Run master server directly
+python -m dagrunner.server --config var/config.yaml
+
+# Run satellite agent directly
+python -m dagrunner.satellite --config var/satellite.yaml
+```
+
+- **Stop**: Press `Ctrl + C` in the foreground, or terminate the process directly when running in the background (see below).
+
+#### Manual `kill` Guide (Linux / Windows)
+
+| Mode | Which Process to Kill | Linux / macOS | Windows |
+| --- | --- | --- | --- |
+| **Watchdog Mode** | **Kill `watchdog_pid` (`dagrunner.watchdog`)**<br>Do not kill only `child_pid`, or the watchdog will immediately respawn it | Prefer `python -m dagrunner.watchdog --stop --role master`<br>Manual: `kill <watchdog_pid>` (sends `SIGTERM` so watchdog cleans up the child; **avoid `kill -9`** unless you also kill `child_pid`) | Prefer `python -m dagrunner.watchdog --stop --role master`<br>Manual: `taskkill /PID <watchdog_pid> /T /F` (always include `/T` to terminate the child process tree) |
+| **Direct Mode** | Kill the `dagrunner.server` or `dagrunner.satellite` process directly | `pgrep -af "dagrunner\.(server\|satellite)"`<br>`kill <PID>` (force: `kill -9 <PID>`) | PowerShell find PID:<br>`Get-CimInstance Win32_Process -Filter "Name='python.exe'" \| Select-Object ProcessId, CommandLine`<br>Kill: `taskkill /PID <PID> /T /F` |
+
+> In watchdog mode, run `python -m dagrunner.watchdog --status --role master` (or inspect `var/watchdog-master.json` / `var/watchdog-satellite.json`) to get the exact `watchdog_pid` and `child_pid`.
 
 ## Modules
 

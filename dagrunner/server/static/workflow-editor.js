@@ -477,21 +477,27 @@ function onTaskFormScroll(event) {
 function autoGrowSetup(textarea, force = false) {
   if (!textarea) return;
   const lineCount = countTextLines(textarea.value);
-  const prevCount = Number(textarea.dataset.lineCount || 0);
-  if (!force && prevCount === lineCount) return;
+  // 横向滚动条会占用 textarea 内部高度（Windows 下约 15-17px），需计入总高度避免末行被遮挡。
+  const scrollbarH = Math.max(0, textarea.offsetHeight - textarea.clientHeight);
+  const sizeKey = `${lineCount}:${scrollbarH}`;
+  if (!force && textarea.dataset.sizeKey === sizeKey) return;
+  const prevLineCount = Number(textarea.dataset.lineCount || 0);
+  textarea.dataset.sizeKey = sizeKey;
   textarea.dataset.lineCount = String(lineCount);
   const lineHeight = 18;
   const padY = 10;
   const maxLines = 8;
   const visibleLines = Math.min(Math.max(1, lineCount), maxLines);
-  const heightPx = `${visibleLines * lineHeight + padY}px`;
+  const heightPx = `${visibleLines * lineHeight + padY + scrollbarH}px`;
   if (textarea.style.height !== heightPx) textarea.style.height = heightPx;
   const nextOverflowY = lineCount > maxLines ? 'auto' : 'hidden';
   if (textarea.style.overflowY !== nextOverflowY) textarea.style.overflowY = nextOverflowY;
   const gutter = textarea.closest('.tf-code-box')?.querySelector('.tf-code-gutter');
   if (gutter) {
-    gutter.textContent = codeLineNumbers(lineCount);
+    if (force || prevLineCount !== lineCount) gutter.textContent = codeLineNumbers(lineCount);
     if (gutter.style.height !== heightPx) gutter.style.height = heightPx;
+    const padBottom = `${5 + scrollbarH}px`;
+    if (gutter.style.paddingBottom !== padBottom) gutter.style.paddingBottom = padBottom;
     gutter.scrollTop = textarea.scrollTop;
   }
 }
@@ -1053,7 +1059,7 @@ function onTaskFormToggle(event) {
     const section = target.dataset.section;
     if (target.open) {
       editor.openSections.add(section);
-      if (section === 'setup') autoGrowSetup(document.getElementById('tfSetup'));
+      if (section === 'setup') autoGrowSetup(document.getElementById('tfSetup'), true);
     } else {
       editor.openSections.delete(section);
     }
@@ -1062,7 +1068,7 @@ function onTaskFormToggle(event) {
   if (!target.matches('details.tf-task')) return;
   if (target.open) {
     editor.formOpen.add(target.dataset.task);
-    autoGrowSetup(target.querySelector('.tf-command'));
+    autoGrowSetup(target.querySelector('.tf-command'), true);
     // 展开任务卡片即选中它，作为新增任务的插入锚点。
     editor.selectedTask = target.dataset.task;
     editor.selected = target.dataset.task;
