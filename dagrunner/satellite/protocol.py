@@ -100,6 +100,7 @@ class JobSpec:
     run_id: str
     task_name: str
     command: str | tuple[str, ...]
+    task_description: str = ""
     args: tuple[str, ...] = ()
     shell: str | None = None
     setup: str = ""
@@ -118,6 +119,7 @@ class JobSpec:
             "workflow_name": self.workflow_name,
             "run_id": self.run_id,
             "task_name": self.task_name,
+            "task_description": self.task_description,
             "command": self.command,
             "args": list(self.args),
             "shell": self.shell,
@@ -164,11 +166,15 @@ class JobSpec:
             isinstance(key, str) and isinstance(value, str) for key, value in env.items()
         ):
             raise ProtocolError("job env must map strings to strings")
+        task_description = data.get("task_description", "")
+        if not isinstance(task_description, str):
+            task_description = str(task_description)
         return cls(
             job_id=job_id,
             workflow_name=workflow_name,
             run_id=run_id,
             task_name=task_name,
+            task_description=task_description,
             command=command,
             args=tuple(args),
             shell=shell,
@@ -201,6 +207,7 @@ def job_spec_from_task(
         workflow_name=workflow_name,
         run_id=run_id,
         task_name=task.name,
+        task_description=task.description or "",
         command=task.command if isinstance(task.command, str) else tuple(task.command),
         args=tuple(task.args),
         shell=task.shell,

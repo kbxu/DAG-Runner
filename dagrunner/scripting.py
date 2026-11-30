@@ -12,6 +12,7 @@ import re
 import shlex
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from dataclasses import dataclass
@@ -201,6 +202,40 @@ def cmd_quote(argument: str) -> str:
 
 def ps_quote(argument: str) -> str:
     return "'" + argument.replace("'", "''") + "'"
+
+
+WIN_CONSOLE_RUNNER = Path(__file__).with_name("win_console_runner.py")
+
+
+def use_windows_task_console() -> bool:
+    """Whether Windows tasks should open a titled console window with live log tee."""
+    return os.name == "nt" and os.environ.get("DAGRUNNER_NO_TASK_CONSOLE") != "1"
+
+
+def windows_console_argv(
+    argv: list[str] | str,
+    *,
+    title: str,
+    log_file: Path,
+) -> list[str]:
+    clean_title = (
+        str(title or "DAG Runner Task")
+        .replace("\r", " ")
+        .replace("\n", " ")
+        .strip()
+        or "DAG Runner Task"
+    )
+    cmd = [argv] if isinstance(argv, str) else list(argv)
+    return [
+        sys.executable,
+        str(WIN_CONSOLE_RUNNER),
+        "--title",
+        clean_title,
+        "--log",
+        str(log_file),
+        "--",
+        *cmd,
+    ]
 
 
 def default_env() -> dict[str, str]:

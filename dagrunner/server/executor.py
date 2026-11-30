@@ -11,7 +11,9 @@ from ..scripting import (
     build_local_plan,
     default_env,
     remove_temp_script,
+    use_windows_task_console,
     wait_for_process,
+    windows_console_argv,
     write_log_header,
 )
 from ..workflow import Task
@@ -41,6 +43,26 @@ class TaskExecutor:
         try:
             with log_file.open("wb") as output:
                 write_log_header(output, plan.script)
+            if use_windows_task_console():
+                title = task.description or task.name
+                process = subprocess.Popen(
+                    windows_console_argv(plan.argv, title=title, log_file=log_file),
+                    cwd=cwd,
+                    env=default_env(),
+                    creationflags=(
+                        subprocess.CREATE_NEW_PROCESS_GROUP
+                        | subprocess.CREATE_NEW_CONSOLE
+                    ),
+                )
+                return wait_for_process(
+                    process,
+                    log_file,
+                    task.timeout,
+                    cancel_event,
+                    workflow_timeout_event,
+                    workflow_timeout,
+                )
+            with log_file.open("ab") as output:
                 process = subprocess.Popen(
                     plan.argv,
                     cwd=cwd,

@@ -80,6 +80,8 @@ from ..scripting import (
     append_error,
     remove_temp_script,
     terminate_process,
+    use_windows_task_console,
+    windows_console_argv,
     write_log_header,
 )
 
@@ -545,14 +547,13 @@ class SatelliteAgent:
             self._finish_job(job, JOB_FAILED, 127, f"could not write log: {exc}")
             return
         try:
-            with job.log_file.open("ab") as output:
+            if use_windows_task_console():
+                title = spec.task_description or spec.task_name
                 process = subprocess.Popen(
-                    plan.argv,
-                    stdout=output,
-                    stderr=subprocess.STDOUT,
-                    start_new_session=os.name != "nt",
+                    windows_console_argv(plan.argv, title=title, log_file=job.log_file),
                     creationflags=(
-                        subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+                        subprocess.CREATE_NEW_PROCESS_GROUP
+                        | subprocess.CREATE_NEW_CONSOLE
                     ),
                 )
                 job.process = process
@@ -569,6 +570,31 @@ class SatelliteAgent:
                         self._finish_job(job, JOB_FAILED, 124, message)
                         return
                     time.sleep(0.2)
+            else:
+                with job.log_file.open("ab") as output:
+                    process = subprocess.Popen(
+                        plan.argv,
+                        stdout=output,
+                        stderr=subprocess.STDOUT,
+                        start_new_session=os.name != "nt",
+                        creationflags=(
+                            subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+                        ),
+                    )
+                    job.process = process
+                    started = time.monotonic()
+                    while process.poll() is None:
+                        if job.cancel_event.is_set():
+                            terminate_process(process)
+                            self._finish_job(job, JOB_CANCELLED, 130, "task stopped by user")
+                            return
+                        if spec.timeout and time.monotonic() - started >= spec.timeout:
+                            terminate_process(process)
+                            message = f"task timed out after {spec.timeout} seconds"
+                            append_error(job.log_file, message)
+                            self._finish_job(job, JOB_FAILED, 124, message)
+                            return
+                        time.sleep(0.2)
             exit_code = process.returncode if process.returncode is not None else 1
             if exit_code == 0:
                 self._finish_job(job, JOB_SUCCESS, 0, None)
