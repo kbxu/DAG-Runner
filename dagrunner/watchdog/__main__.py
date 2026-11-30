@@ -5,11 +5,12 @@ import argparse
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 from ..install import repo_root
-from .launch import LaunchError
-from .state import is_active, read_state, request_restart, request_stop
+from .launch import LaunchError, process_alive, terminate_pid_tree
+from .state import is_active, read_state, request_restart, request_stop, update_state
 from .supervisor import (
     EXIT_DISABLED,
     EXIT_ERROR,
@@ -68,16 +69,43 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.restart or args.stop:
-        if not is_active(root, args.role):
-            print(f"No running {args.role} watchdog detected.", file=sys.stderr)
-            return EXIT_ERROR
         if args.restart:
+            if not is_active(root, args.role):
+                print(f"No running {args.role} watchdog detected.", file=sys.stderr)
+                return EXIT_ERROR
             request_restart(root, args.role, pid=os.getpid())
             print(f"Restart signal sent to {args.role} watchdog (takes effect in a few seconds).")
-        else:
+            return 0
+
+        # --stop: stop running watchdog + child, OR clean up any orphaned child left behind.
+        state = read_state(root, args.role)
+        child_pid = state.get("child_pid")
+        if is_active(root, args.role):
             request_stop(root, args.role, pid=os.getpid())
-            print(f"Stop signal sent to {args.role} watchdog.")
-        return 0
+            print(f"Stop signal sent to {args.role} watchdog; waiting for exit...")
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline:
+                if not is_active(root, args.role):
+                    break
+                time.sleep(0.3)
+            # Double-check that the child process is also gone.
+            latest = read_state(root, args.role)
+            remaining_pid = latest.get("child_pid") or child_pid
+            if isinstance(remaining_pid, int) and process_alive(remaining_pid):
+                terminate_pid_tree(remaining_pid)
+                update_state(root, args.role, status="stopped", child_pid=None)
+            print(f"{args.role} service stopped.")
+            return 0
+
+        if isinstance(child_pid, int) and process_alive(child_pid):
+            print(f"No running {args.role} watchdog detected; stopping orphaned child process (pid={child_pid})...")
+            terminate_pid_tree(child_pid)
+            update_state(root, args.role, status="stopped", child_pid=None)
+            print(f"Orphaned {args.role} process (pid={child_pid}) stopped.")
+            return 0
+
+        print(f"No running {args.role} watchdog or service process detected.", file=sys.stderr)
+        return EXIT_ERROR
 
     try:
         settings = load_settings(config, args.role)

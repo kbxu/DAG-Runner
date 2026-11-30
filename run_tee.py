@@ -53,10 +53,17 @@ def main(argv: list[str]) -> int:
     ]
     for worker in workers:
         worker.start()
-    process.wait()
+    try:
+        process.wait()
+    except KeyboardInterrupt:
+        try:
+            process.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            process.terminate()
+            process.wait(timeout=5)
     for worker in workers:
         worker.join(timeout=5)
-    return process.returncode
+    return process.returncode if process.returncode is not None else 0
 
 
 if __name__ == "__main__":

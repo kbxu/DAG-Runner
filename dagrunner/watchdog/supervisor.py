@@ -325,11 +325,30 @@ class Watchdog:
         def handle(signum, frame):  # noqa: ANN001
             self._stop.set()
 
-        for sig in (signal.SIGINT, signal.SIGTERM):
+        sigs = [signal.SIGINT, signal.SIGTERM]
+        if hasattr(signal, "SIGBREAK"):
+            sigs.append(signal.SIGBREAK)
+        for sig in sigs:
             try:
                 self._old_handlers[sig] = signal.signal(sig, handle)
             except (ValueError, OSError):
                 pass
+        if os.name == "nt":
+            try:
+                import ctypes
+                import ctypes.wintypes as wt
+
+                handler_type = ctypes.WINFUNCTYPE(wt.BOOL, wt.DWORD)
+
+                def _console_ctrl(ctrl_type: int) -> bool:
+                    # CTRL_C(0), CTRL_BREAK(1), CTRL_CLOSE(2), CTRL_LOGOFF(5), CTRL_SHUTDOWN(6)
+                    self._stop.set()
+                    return ctrl_type in (0, 1, 2)
+
+                self._win_ctrl_handler = handler_type(_console_ctrl)
+                ctypes.windll.kernel32.SetConsoleCtrlHandler(self._win_ctrl_handler, True)
+            except Exception:  # noqa: BLE001
+                self._win_ctrl_handler = None
 
     def _restore_signals(self) -> None:
         for sig, handler in self._old_handlers.items():
@@ -338,12 +357,22 @@ class Watchdog:
             except (ValueError, OSError):
                 pass
         self._old_handlers.clear()
+        win_handler = getattr(self, "_win_ctrl_handler", None)
+        if os.name == "nt" and win_handler is not None:
+            try:
+                import ctypes
+
+                ctypes.windll.kernel32.SetConsoleCtrlHandler(win_handler, False)
+            except Exception:  # noqa: BLE001
+                pass
+            self._win_ctrl_handler = None
 
     # -- logging ------------------------------------------------------------
 
     def _log(self, message: str) -> None:
         stamp = time.strftime("%Y-%m-%d %H:%M:%S")
-        stream = self._err if "错误" in message or "失败" in message else self._out
+        lower = message.lower()
+        stream = self._err if ("error" in lower or "failed" in lower) else self._out
         try:
             stream.write(f"[watchdog {stamp}] {message}\n")
             stream.flush()

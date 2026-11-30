@@ -94,6 +94,96 @@ def _detached_flags() -> dict:
     return {"start_new_session": True}
 
 
+class _WindowsJobGuard:
+    """Bind spawned child processes to a kill-on-close Windows Job Object.
+
+    On Windows, a ``DETACHED_PROCESS`` child outlives its parent when the user
+    clicks the X button on the ``start.bat`` CMD window or force-kills the
+    watchdog. Assigning the child to a Job Object with
+    ``JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`` guarantees the Windows kernel
+    terminates the child tree the instant the watchdog exits for any reason.
+    """
+
+    def __init__(self) -> None:
+        self._handle = None
+        if os.name != "nt":
+            return
+        try:
+            import ctypes
+            import ctypes.wintypes as wt
+
+            class _IoCounters(ctypes.Structure):
+                _fields_ = [
+                    ("ReadOperationCount", ctypes.c_uint64),
+                    ("WriteOperationCount", ctypes.c_uint64),
+                    ("OtherOperationCount", ctypes.c_uint64),
+                    ("ReadTransferCount", ctypes.c_uint64),
+                    ("WriteTransferCount", ctypes.c_uint64),
+                    ("OtherTransferCount", ctypes.c_uint64),
+                ]
+
+            class _BasicLimits(ctypes.Structure):
+                _fields_ = [
+                    ("PerProcessUserTimeLimit", ctypes.c_int64),
+                    ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wt.DWORD),
+                    ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t),
+                    ("ActiveProcessLimit", wt.DWORD),
+                    ("Affinity", ctypes.c_size_t),
+                    ("PriorityClass", wt.DWORD),
+                    ("SchedulingClass", wt.DWORD),
+                ]
+
+            class _ExtendedLimits(ctypes.Structure):
+                _fields_ = [
+                    ("BasicLimitInformation", _BasicLimits),
+                    ("IoInfo", _IoCounters),
+                    ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t),
+                ]
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.CreateJobObjectW.restype = wt.HANDLE
+            kernel32.CreateJobObjectW.argtypes = [wt.LPVOID, wt.LPCWSTR]
+            kernel32.SetInformationJobObject.restype = wt.BOOL
+            kernel32.SetInformationJobObject.argtypes = [
+                wt.HANDLE,
+                ctypes.c_int,
+                wt.LPVOID,
+                wt.DWORD,
+            ]
+            kernel32.AssignProcessToJobObject.restype = wt.BOOL
+            kernel32.AssignProcessToJobObject.argtypes = [wt.HANDLE, wt.HANDLE]
+            job = kernel32.CreateJobObjectW(None, None)
+            if not job:
+                return
+            info = _ExtendedLimits()
+            info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if kernel32.SetInformationJobObject(
+                job, 9, ctypes.byref(info), ctypes.sizeof(info)
+            ):
+                self._kernel32 = kernel32
+                self._handle = job
+        except Exception:  # noqa: BLE001 - best-effort kernel guard
+            self._handle = None
+
+    def assign(self, process: subprocess.Popen) -> None:
+        if not self._handle or os.name != "nt":
+            return
+        try:
+            proc_handle = getattr(process, "_handle", None)
+            if proc_handle:
+                self._kernel32.AssignProcessToJobObject(self._handle, int(proc_handle))
+        except Exception:  # noqa: BLE001
+            pass
+
+
+_CHILD_JOB = _WindowsJobGuard()
+
+
 def launch_child(
     role: str,
     root: str | Path,
@@ -114,7 +204,7 @@ def launch_child(
     out = stdout if stdout is not None else (log_dir / f"{prefix}.out.log").open("ab")
     err = stderr if stderr is not None else (log_dir / f"{prefix}.err.log").open("ab")
     try:
-        return subprocess.Popen(
+        proc = subprocess.Popen(
             [sys.executable, str(script), "--config", str(config)],
             cwd=str(root),
             env=build_environment(root, root),
@@ -123,6 +213,8 @@ def launch_child(
             stderr=err,
             **_detached_flags(),
         )
+        _CHILD_JOB.assign(proc)
+        return proc
     finally:
         # The child holds its own duplicated handles; close ours either way.
         if stdout is None:
@@ -166,9 +258,9 @@ def verify_process(
     return False
 
 
-def _run_quiet(command: list[str], timeout: float = 10.0) -> None:
+def _run_quiet(command: list[str], timeout: float = 10.0) -> int:
     try:
-        subprocess.run(
+        result = subprocess.run(
             command,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
@@ -176,8 +268,56 @@ def _run_quiet(command: list[str], timeout: float = 10.0) -> None:
             timeout=timeout,
             check=False,
         )
+        return int(result.returncode)
     except (OSError, subprocess.SubprocessError):
-        pass
+        return 1
+
+
+def terminate_pid_tree(pid: int, stop_timeout: float = 10.0) -> bool:
+    """Terminate an external PID and its descendants; return True if gone."""
+    pid = int(pid)
+    if pid <= 0 or not process_alive(pid):
+        return True
+    if os.name == "nt":
+        rc = _run_quiet(["taskkill", "/PID", str(pid), "/T"])
+        if rc == 0:
+            deadline = time.monotonic() + max(stop_timeout, 1.0)
+            while time.monotonic() < deadline:
+                if not process_alive(pid):
+                    return True
+                time.sleep(0.2)
+        _run_quiet(["taskkill", "/PID", str(pid), "/T", "/F"])
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if not process_alive(pid):
+                return True
+            time.sleep(0.2)
+        return not process_alive(pid)
+    try:
+        os.killpg(os.getpgid(pid), signal.SIGTERM)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    deadline = time.monotonic() + max(stop_timeout, 1.0)
+    while time.monotonic() < deadline:
+        if not process_alive(pid):
+            return True
+        time.sleep(0.2)
+    try:
+        os.killpg(os.getpgid(pid), signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        if not process_alive(pid):
+            return True
+        time.sleep(0.2)
+    return not process_alive(pid)
 
 
 def terminate_tree(process: subprocess.Popen, stop_timeout: float = 20.0) -> None:
@@ -186,13 +326,15 @@ def terminate_tree(process: subprocess.Popen, stop_timeout: float = 20.0) -> Non
     if process.poll() is not None:
         return
     if os.name == "nt":
-        # Ask politely first (no /F), then force the whole tree.
-        _run_quiet(["taskkill", "/PID", str(pid), "/T"])
-        try:
-            process.wait(timeout=max(stop_timeout, 1.0))
-            return
-        except subprocess.TimeoutExpired:
-            pass
+        # Detached Python processes have no window to receive WM_CLOSE, so
+        # `taskkill /PID <pid> /T` without /F fails immediately with rc != 0.
+        # Only wait the grace period if the polite signal was actually accepted.
+        if _run_quiet(["taskkill", "/PID", str(pid), "/T"]) == 0:
+            try:
+                process.wait(timeout=max(stop_timeout, 1.0))
+                return
+            except subprocess.TimeoutExpired:
+                pass
         _run_quiet(["taskkill", "/PID", str(pid), "/T", "/F"])
         try:
             process.wait(timeout=10.0)
