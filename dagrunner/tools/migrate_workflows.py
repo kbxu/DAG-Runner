@@ -212,16 +212,26 @@ def convert_windows_task_scheduler_definition(
             warnings.append(f"omitted Exec action {index} without Command")
             continue
         task_name = f"action_{index}"
+        cmd_parts = [
+            executable,
+            *_split_windows_arguments(_xml_text(action, "task:Arguments", ns) or ""),
+        ]
+        working_directory = (
+            (_xml_text(action, "task:WorkingDirectory", ns) or "").strip().strip('"')
+        )
+        if working_directory:
+            cmd_line = " ".join(
+                f'"{part}"' if (" " in part or "\t" in part) else part
+                for part in cmd_parts
+            )
+            command_value: Any = f'cd /d "{working_directory}"\n{cmd_line}'
+        else:
+            command_value = cmd_parts
         task: dict[str, Any] = {
             "description": f"执行 {PureWindowsPath(executable).name}",
-            "command": [executable, *_split_windows_arguments(
-                _xml_text(action, "task:Arguments", ns) or ""
-            )],
+            "command": command_value,
             "depends": [previous_task] if previous_task else [],
         }
-        working_directory = _xml_text(action, "task:WorkingDirectory", ns)
-        if working_directory:
-            task["cwd"] = working_directory
         actions.append((task_name, task))
         previous_task = task_name
 

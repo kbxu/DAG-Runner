@@ -27,6 +27,7 @@ function mountWorkflowFrame(left, graph, onDirection) {
 }
 
 function disposeWorkflowEditor() {
+  closeInsertTaskModal();
   if (workflowEditor) {
     clearTimeout(workflowEditor.timer);
     clearTimeout(workflowEditor.formSyncTimer);
@@ -785,26 +786,27 @@ function refreshInsertButtons() {
     if (!tasks.length) {
       hint.textContent = t("可直接新增首个任务");
       hint.classList.add('active');
+    } else if (selected) {
+      hint.textContent = t("当前选中：{name}", {name: label});
+      hint.classList.add('active');
     } else {
-      hint.textContent = selected ? t("插入位置：{name}", {name: label}) : t("点击卡片选择插入位置");
-      hint.classList.toggle('active', Boolean(selected));
+      hint.textContent = t("点击右侧按钮选择位置插入");
+      hint.classList.remove('active');
     }
   }
   const addCommandBtn = document.querySelector('#taskFormPanel [data-action="add-command"]');
   if (addCommandBtn) {
-    const canAddCommand = !tasks.length || Boolean(selected);
-    addCommandBtn.disabled = !canAddCommand;
+    addCommandBtn.disabled = false;
     addCommandBtn.title = !tasks.length
       ? t("新增第一个普通任务")
-      : (selected ? t("在任务 {name} 后新增", {name: label}) : t("请先选择要插入位置的任务"));
+      : t("选择参考任务及前后位置插入普通任务");
   }
   const addConditionBtn = document.querySelector('#taskFormPanel [data-action="add-condition"]');
   if (addConditionBtn) {
-    const canAddCondition = Boolean(tasks.length && selected);
-    addConditionBtn.disabled = !canAddCondition;
+    addConditionBtn.disabled = !tasks.length;
     addConditionBtn.title = !tasks.length
       ? t("请先新增普通任务作为前置依赖")
-      : (selected ? t("在任务 {name} 后新增条件分支", {name: label}) : t("请先选择要插入位置的任务"));
+      : t("选择参考任务及前后位置插入条件分支");
   }
 }
 
@@ -1134,7 +1136,187 @@ function toggleTaskForm(open) {
   renderTaskForm();
 }
 
+let insertTaskModalState = null;
+
+function closeInsertTaskModal() {
+  if (insertTaskModalState?.onKeyDown) {
+    document.removeEventListener('keydown', insertTaskModalState.onKeyDown, true);
+  }
+  insertTaskModalState = null;
+  document.getElementById('insertTaskModal')?.remove();
+}
+
+function openInsertTaskModal(type) {
+  const editor = workflowEditor;
+  if (!editor || !editor.formModel) return;
+  const tasks = editor.formModel.tasks || [];
+  if (!tasks.length) {
+    insertFormTaskAt(type, null, 'after');
+    return;
+  }
+  closeInsertTaskModal();
+  const hasSelected = editor.selectedTask && tasks.some(item => item.name === editor.selectedTask);
+  const defaultAnchor = hasSelected ? editor.selectedTask : tasks[tasks.length - 1].name;
+  const state = {
+    type,
+    anchor: defaultAnchor,
+    position: 'after',
+    onKeyDown: event => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeInsertTaskModal();
+      }
+    },
+  };
+  insertTaskModalState = state;
+  document.addEventListener('keydown', state.onKeyDown, true);
+
+  const overlay = document.createElement('div');
+  overlay.id = 'insertTaskModal';
+  overlay.className = 'modal insert-task-modal';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.addEventListener('click', event => {
+    if (event.target === overlay) closeInsertTaskModal();
+  });
+
+  const titleText = type === 'condition' ? t('插入条件任务') : t('插入普通任务');
+  const rowsHtml = tasks.map((item, idx) => {
+    const itemTitle = item.description || item.name;
+    const tagText = item.type === 'condition' ? t('条件') : t('任务');
+    return `<button type="button" class="it-task-row${item.name === state.anchor ? ' is-selected' : ''}" data-anchor="${esc(item.name)}">
+      <span class="it-task-index">${idx + 1}</span>
+      <span class="tf-tag ${item.type}${item.enabled ? '' : ' is-disabled'}">${esc(tagText)}</span>
+      <span class="it-task-info">
+        <span class="it-task-title">${esc(itemTitle)}</span>
+        <span class="it-task-id mono">${esc(item.name)}</span>
+      </span>
+    </button>`;
+  }).join('');
+
+  overlay.innerHTML = `<div class="modal-card insert-task-card">
+    <div class="modal-head">
+      <h3>${esc(titleText)}</h3>
+      <button type="button" class="icon-button" data-it-action="cancel" aria-label="${esc(t('关闭'))}">×</button>
+    </div>
+    <div class="it-body">
+      <div class="it-col-list">
+        <div class="it-col-head"><span>${esc(t('参考任务'))}</span><span class="tf-count-badge">${tasks.length}</span></div>
+        <div class="it-task-list" id="itTaskList">${rowsHtml}</div>
+      </div>
+      <div class="it-col-pos">
+        <div class="it-col-head"><span>${esc(t('插入位置'))}</span></div>
+        <div class="it-pos-options">
+          <label class="it-pos-card" data-pos-card="before">
+            <input type="radio" name="itPosition" value="before">
+            <span class="it-pos-text">
+              <strong>${esc(t('在选中任务之前'))}</strong>
+              <span class="it-pos-desc" data-pos-desc="before">${esc(type === 'condition' ? t('插入到上方并依赖其前序任务') : t('插入到上方（无前置依赖）'))}</span>
+            </span>
+          </label>
+          <label class="it-pos-card is-selected" data-pos-card="after">
+            <input type="radio" name="itPosition" value="after" checked>
+            <span class="it-pos-text">
+              <strong>${esc(t('在选中任务之后'))}</strong>
+              <span class="it-pos-desc">${esc(t('插入到下方并默认依赖选中任务'))}</span>
+            </span>
+          </label>
+        </div>
+        <div class="it-preview-note" id="itPreviewNote"></div>
+      </div>
+    </div>
+    <div class="it-footer">
+      <button type="button" class="button ghost" data-it-action="cancel">${esc(t('取消'))}</button>
+      <button type="button" class="button" data-it-action="confirm">${esc(t('确定'))}</button>
+    </div>
+  </div>`;
+
+  const syncUi = () => {
+    const idx = tasks.findIndex(item => item.name === state.anchor);
+    const anchorTask = idx >= 0 ? tasks[idx] : tasks[tasks.length - 1];
+    const anchorLabel = anchorTask.description || anchorTask.name;
+    const beforeBlocked = state.type === 'condition' && idx === 0;
+    if (beforeBlocked && state.position === 'before') {
+      state.position = 'after';
+    }
+    overlay.querySelectorAll('.it-task-row').forEach(row => {
+      row.classList.toggle('is-selected', row.dataset.anchor === state.anchor);
+    });
+    const beforeRadio = overlay.querySelector('input[name="itPosition"][value="before"]');
+    const afterRadio = overlay.querySelector('input[name="itPosition"][value="after"]');
+    const beforeCard = overlay.querySelector('[data-pos-card="before"]');
+    const afterCard = overlay.querySelector('[data-pos-card="after"]');
+    const beforeDesc = overlay.querySelector('[data-pos-desc="before"]');
+    if (beforeRadio) {
+      beforeRadio.disabled = beforeBlocked;
+      beforeRadio.checked = state.position === 'before';
+    }
+    if (afterRadio) afterRadio.checked = state.position === 'after';
+    if (beforeCard) {
+      beforeCard.classList.toggle('is-disabled', beforeBlocked);
+      beforeCard.classList.toggle('is-selected', state.position === 'before');
+    }
+    if (afterCard) afterCard.classList.toggle('is-selected', state.position === 'after');
+    if (beforeDesc) {
+      beforeDesc.textContent = beforeBlocked
+        ? t('首个位置无前置任务，无法插入条件任务')
+        : (state.type === 'condition' ? t('插入到上方并依赖其前序任务') : t('插入到上方（无前置依赖）'));
+    }
+    const preview = overlay.querySelector('#itPreviewNote');
+    if (preview) {
+      const targetOrder = state.position === 'before' ? idx + 1 : idx + 2;
+      const dirText = state.position === 'before' ? t('之前') : t('之后');
+      preview.textContent = t('将插入到第 {order} 位（「{name}」{dir}）', {
+        order: targetOrder,
+        name: anchorLabel,
+        dir: dirText,
+      });
+    }
+  };
+
+  overlay.addEventListener('click', event => {
+    const row = event.target.closest('.it-task-row');
+    if (row) {
+      state.anchor = row.dataset.anchor;
+      syncUi();
+      return;
+    }
+    const actionBtn = event.target.closest('[data-it-action]');
+    if (!actionBtn) return;
+    if (actionBtn.dataset.itAction === 'cancel') {
+      closeInsertTaskModal();
+    } else if (actionBtn.dataset.itAction === 'confirm') {
+      const {type: chosenType, anchor, position} = state;
+      closeInsertTaskModal();
+      insertFormTaskAt(chosenType, anchor, position);
+    }
+  });
+
+  overlay.addEventListener('change', event => {
+    if (event.target?.name === 'itPosition') {
+      state.position = event.target.value === 'before' ? 'before' : 'after';
+      syncUi();
+    }
+  });
+
+  document.body.append(overlay);
+  syncUi();
+  overlay.querySelector('.it-task-row.is-selected')?.scrollIntoView({block: 'nearest'});
+}
+
 function addFormTask(type) {
+  const editor = workflowEditor;
+  if (!editor || !editor.formModel) return;
+  const tasks = editor.formModel.tasks || [];
+  if (!tasks.length) {
+    insertFormTaskAt(type, null, 'after');
+    return;
+  }
+  openInsertTaskModal(type);
+}
+
+function insertFormTaskAt(type, anchorName, position = 'after') {
   const editor = workflowEditor;
   if (!editor || !editor.formModel) return;
   const makeId = () => {
@@ -1178,20 +1360,26 @@ function addFormTask(type) {
     scheduleFormSync();
     return;
   }
-  const selected = editor.selectedTask;
-  const anchorIndex = selected ? tasks.findIndex(item => item.name === selected) : -1;
-  if (anchorIndex < 0) {
-    toast(t("请先选择要插入位置的任务"), true);
+  const anchorIndex = anchorName
+    ? tasks.findIndex(item => item.name === anchorName)
+    : tasks.length - 1;
+  const safeIndex = anchorIndex >= 0 ? anchorIndex : tasks.length - 1;
+  const anchor = tasks[safeIndex];
+  const insertBefore = position === 'before';
+  if (type === 'condition' && insertBefore && safeIndex === 0) {
+    toast(t("首个位置无前置任务，无法插入条件任务"), true);
     return;
   }
-  const anchor = tasks[anchorIndex];
   const id = makeId();
+  const depends = insertBefore
+    ? (type === 'condition' ? [tasks[safeIndex - 1].name] : [])
+    : [anchor.name];
   const task = {
     name: id,
     description: type === 'condition' ? '新条件任务' : '新普通任务',
     type,
     enabled: true,
-    depends: [anchor.name],
+    depends,
     command: type === 'command' ? 'echo TODO' : '',
     conditionRelation: 'AND',
     success: [],
@@ -1199,7 +1387,7 @@ function addFormTask(type) {
     runner: '',
     timeout: 0,
   };
-  let insertAt = anchorIndex + 1;
+  let insertAt = insertBefore ? safeIndex : safeIndex + 1;
   tasks.splice(insertAt, 0, task);
   insertAt += 1;
   if (type === 'condition') {
@@ -1220,6 +1408,7 @@ function addFormTask(type) {
         conditionRelation: 'AND',
         success: [],
         failure: [],
+        runner: '',
         timeout: 0,
       });
       insertAt += 1;
@@ -1234,6 +1423,7 @@ function addFormTask(type) {
   renderTaskForm();
   renderDraftPreviewFromModel(editor);
   scheduleFormSync();
+  document.querySelector(`#taskFormPanel details.tf-task[data-task="${CSS.escape(id)}"]`)?.scrollIntoView({block: 'nearest'});
 }
 
 function deleteFormTask(name) {
