@@ -208,11 +208,20 @@ class Watchdog:
         self._old_handlers: dict[int, object] = {}
         self._lock_cm = None
 
+    def _access_url(self) -> str:
+        if self.role == "master":
+            host = (self.settings.host or "").strip()
+            display_host = "127.0.0.1" if host in ("", "0.0.0.0", "::") else host
+            return f"http://{display_host}:{self.settings.port}"
+        if self.settings.listen_port > 0:
+            return f"https://127.0.0.1:{self.settings.listen_port}"
+        return ""
+
     # -- public API ---------------------------------------------------------
 
     def run(self) -> int:
         if not self.cfg.enabled:
-            self._log("watchdog.enabled=false，退出（由启动脚本回退直跑）")
+            self._log("watchdog.enabled=false; exiting (launch script will fall back to direct mode)")
             return EXIT_DISABLED
         try:
             self._lock_cm = watchdog_lock(self.root, self.role)
@@ -223,7 +232,7 @@ class Watchdog:
         try:
             return self._run_with_lock()
         except BaseException as exc:  # noqa: BLE001 - never let the guardian vanish silently
-            self._log(f"看门狗内部错误: {exc!r}")
+            self._log(f"internal watchdog error: {exc!r}")
             return EXIT_ERROR
         finally:
             self._restore_signals()
@@ -237,7 +246,7 @@ class Watchdog:
     def start_once(self) -> int:
         """Launch once, verify, and exit without entering the supervise loop."""
         if not self.cfg.enabled:
-            self._log("watchdog.enabled=false，退出")
+            self._log("watchdog.enabled=false; exiting")
             return EXIT_DISABLED
         try:
             self._lock_cm = watchdog_lock(self.root, self.role)
@@ -250,7 +259,7 @@ class Watchdog:
             try:
                 process = self._spawner()
             except Exception as exc:  # noqa: BLE001
-                self._log(f"拉起子进程失败: {exc}")
+                self._log(f"failed to spawn child process: {exc}")
                 update_state(self.root, self.role, status="stopped", child_pid=None)
                 return EXIT_ERROR
             healthy = verify_process(
@@ -404,7 +413,7 @@ class Watchdog:
                 )
             )
         except Exception as exc:  # noqa: BLE001
-            self._log(f"发送告警失败: {exc}")
+            self._log(f"failed to send alert: {exc}")
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -427,10 +436,10 @@ class Watchdog:
         )
         ok, reason = self._call_probe(self._startup_probe)
         if ok:
-            self._log(f"端口已有健康实例在运行（{reason}），拒绝双实例")
+            self._log(f"port already in use by a healthy instance ({reason}); aborting")
             update_state(self.root, self.role, status="port_busy")
             return EXIT_PORT_BUSY
-        if not self._spawn_until_ready("初始启动"):
+        if not self._spawn_until_ready("initial start"):
             update_state(self.root, self.role, status="stopped")
             return EXIT_OK if self._stop.is_set() else EXIT_ERROR
         return self._supervise()
@@ -443,6 +452,7 @@ class Watchdog:
         self._terminator(self._proc)
         self._proc = None
         update_state(self.root, self.role, status="stopped", child_pid=None)
+        self._log("service stopped; watchdog exiting")
         return EXIT_OK
 
     def _tick(self) -> None:
@@ -457,29 +467,29 @@ class Watchdog:
             child_pid = getattr(proc, "pid", None)
             external_intent = intent_pid is None or intent_pid != child_pid
             if intent == INTENT_STOP and external_intent:
-                self._log(f"收到外部停止指令（intent_pid={intent_pid}），停止子进程并退出")
+                self._log(f"received external stop request (intent_pid={intent_pid}); stopping service...")
                 self._stop.set()
                 return
             if intent == INTENT_RESTART and external_intent:
-                self._log(f"收到外部重启指令（intent_pid={intent_pid}），重启子进程")
+                self._log(f"received external restart request (intent_pid={intent_pid}); restarting service...")
                 self._restart_requested(proc)
                 return
             ok, reason = self._safe_probe()
             actions = self._tracker.observe(ok, now)
             for action in actions:
                 if action == "recovered":
-                    self._notify("recovered", "服务恢复健康", force=True)
+                    self._notify("recovered", "service recovered and healthy", force=True)
                 elif action == "unhealthy":
                     self._notify(
                         "unhealthy",
-                        f"健康检查连续失败：{reason}；达到 {self.cfg.unhealthy_after:g}s 将重启",
+                        f"health check failing: {reason}; will restart after {self.cfg.unhealthy_after:g}s",
                         force=True,
                     )
                 elif action == "restart":
                     if self.cfg.mode == "notify":
                         self._notify(
                             "unhealthy",
-                            f"健康检查持续失败已达阈值，但 mode=notify 不重启：{reason}",
+                            f"health check exceeded threshold (mode=notify, skipping restart): {reason}",
                             force=True,
                         )
                         continue
@@ -509,7 +519,7 @@ class Watchdog:
         self._last_exit_code = code
         self._proc = None
         intent = get_intent(self.root, self.role)
-        self._log(f"子进程退出 code={code} intent={intent}")
+        self._log(f"child exited (code={code}, intent={intent})")
         if intent == INTENT_STOP:
             update_state(self.root, self.role, status="stopped", child_pid=None)
             self._stop.set()
@@ -520,8 +530,8 @@ class Watchdog:
             self._consecutive_failures = 0
             self._tracker.reset()
             self._last_error = ""
-            self._notify("update_ok", "代码更新完成，正在重启服务", force=True)
-            self._spawn_until_ready("更新重启")
+            self._notify("update_ok", "update finished; restarting service...", force=True)
+            self._spawn_until_ready("update restart")
             return
         self._crash_restart(code)
 
@@ -533,17 +543,17 @@ class Watchdog:
         self._consecutive_failures = 0
         self._tracker.reset()
         self._last_error = ""
-        self._notify("update_ok", "代码更新完成，正在重启服务", force=True)
-        self._spawn_until_ready("更新重启")
+        self._notify("update_ok", "restarting service...", force=True)
+        self._spawn_until_ready("manual restart")
 
     def _crash_restart(self, code: int | None) -> None:
         self._consecutive_failures += 1
-        self._last_error = f"子进程退出 code={code}"
-        self._notify("restarted", f"子进程退出 (code={code})，准备重启", exit_code=code)
+        self._last_error = f"child exited code={code}"
+        self._notify("restarted", f"child exited (code={code}); scheduling restart...", exit_code=code)
         self._interruptible_sleep(self._backoff_delay(self._consecutive_failures))
         if self._stop.is_set():
             return
-        self._spawn_until_ready("崩溃重启")
+        self._spawn_until_ready("crash restart")
 
     def _restart_unhealthy(self, reason: str) -> None:
         old = self._proc
@@ -552,14 +562,19 @@ class Watchdog:
         self._restart_count += 1
         self._tracker.reset()
         self._consecutive_failures = 0
-        self._last_error = f"健康检查不健康：{reason}"
-        self._notify("restarted", f"健康检查不健康，执行重启：{reason}")
-        self._spawn_until_ready("假死重启")
+        self._last_error = f"unhealthy: {reason}"
+        self._notify("restarted", f"health check failed ({reason}); restarting service...")
+        self._spawn_until_ready("unhealthy restart")
 
     def _spawn_until_ready(self, reason: str) -> bool:
         attempts = 0
+        is_initial = reason == "initial start"
         while not self._stop.is_set():
             attempts += 1
+            self._log(
+                f"{'starting' if is_initial else 'restarting'} service "
+                f"(reason={reason}, attempt={attempts})..."
+            )
             self._heartbeat(
                 status="restarting",
                 consecutive_failures=max(self._consecutive_failures, attempts),
@@ -569,7 +584,7 @@ class Watchdog:
             try:
                 proc = self._spawner()
             except Exception as exc:  # noqa: BLE001
-                self._log(f"拉起子进程失败: {exc}")
+                self._log(f"failed to spawn child process: {exc}")
             if proc is not None and verify_process(
                 proc,
                 probe=self._safe_probe,
@@ -587,6 +602,10 @@ class Watchdog:
                     consecutive_failures=0,
                     last_error="",
                 )
+                url = self._access_url()
+                url_part = f", url={url}" if url else ""
+                verb = "started" if is_initial else "restarted"
+                self._log(f"service {verb} successfully (pid={proc.pid}{url_part})")
                 return True
             if proc is not None:
                 self._last_exit_code = proc.poll()
@@ -601,7 +620,7 @@ class Watchdog:
                     self._give_up_notified = True
                     self._notify(
                         "give_up",
-                        f"连续 {attempts} 次启动失败，将以 {self.cfg.backoff_max:g}s 间隔继续重试",
+                        f"failed {attempts} consecutive times; retrying every {self.cfg.backoff_max:g}s",
                         force=True,
                     )
                 delay = self.cfg.backoff_max
@@ -614,13 +633,13 @@ class Watchdog:
         try:
             terminate_tree(proc, self.cfg.stop_timeout)
         except Exception as exc:  # noqa: BLE001
-            self._log(f"终止子进程失败: {exc}")
+            self._log(f"failed to terminate child process: {exc}")
 
     def _call_probe(self, probe: Callable[[], object]) -> tuple[bool, str]:
         try:
             result = probe()
         except Exception as exc:  # noqa: BLE001
-            return False, f"探测异常: {exc}"
+            return False, f"probe error: {exc}"
         if isinstance(result, tuple):
             ok = bool(result[0])
             reason = str(result[1]) if len(result) > 1 else ""

@@ -178,7 +178,7 @@ def watchdog_lock(root: str | Path, role: str) -> Iterator[None]:
 
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except (OSError, BlockingIOError) as exc:
-            raise WatchdogLocked(f"看门狗已在运行（锁: {path}）") from exc
+            raise WatchdogLocked(f"watchdog is already running (lock: {path})") from exc
         yield
     finally:
         try:

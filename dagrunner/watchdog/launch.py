@@ -72,7 +72,7 @@ def child_script(code: Path, role: str) -> Path:
     name = "run_server.py" if role == "master" else "run_satellite.py"
     script = code / name
     if not script.is_file():
-        raise LaunchError(f"启动脚本不存在: {script}")
+        raise LaunchError(f"launch script not found: {script}")
     return script
 
 

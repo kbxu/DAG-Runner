@@ -211,7 +211,7 @@ class HealthTests(unittest.TestCase):
             {"ok": True, "scheduler_running": False, "db_ok": True}
         )
         self.assertFalse(ok)
-        self.assertIn("调度器", reason)
+        self.assertIn("scheduler", reason)
         ok, _ = judge_master_payload({"ok": True, "db_ok": False})
         self.assertFalse(ok)
         ok, _ = judge_master_payload({"ok": True, "db_ok": False}, require_db=False)
@@ -280,7 +280,7 @@ class HealthTests(unittest.TestCase):
         ) as port:
             ok, reason = probe_master("127.0.0.1", port, timeout=2.0)
             self.assertFalse(ok)
-            self.assertIn("调度器", reason)
+            self.assertIn("scheduler", reason)
 
     def test_probe_master_http_error(self) -> None:
         with self._http_health({}, status=500) as port:

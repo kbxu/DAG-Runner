@@ -69,23 +69,23 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.restart or args.stop:
         if not is_active(root, args.role):
-            print(f"未检测到运行中的 {args.role} 看门狗", file=sys.stderr)
+            print(f"No running {args.role} watchdog detected.", file=sys.stderr)
             return EXIT_ERROR
         if args.restart:
             request_restart(root, args.role, pid=os.getpid())
-            print(f"已通知 {args.role} 看门狗重启子服务（约数秒内生效）")
+            print(f"Restart signal sent to {args.role} watchdog (takes effect in a few seconds).")
         else:
             request_stop(root, args.role, pid=os.getpid())
-            print(f"已通知 {args.role} 看门狗停止服务并退出")
+            print(f"Stop signal sent to {args.role} watchdog.")
         return 0
 
     try:
         settings = load_settings(config, args.role)
     except LaunchError as exc:
-        print(f"watchdog 配置错误: {exc}", file=sys.stderr)
+        print(f"watchdog config error: {exc}", file=sys.stderr)
         return EXIT_USAGE
     except (OSError, ValueError) as exc:
-        print(f"watchdog 启动失败: {exc}", file=sys.stderr)
+        print(f"watchdog start failed: {exc}", file=sys.stderr)
         return EXIT_ERROR
 
     watchdog = Watchdog(args.role, root, settings)

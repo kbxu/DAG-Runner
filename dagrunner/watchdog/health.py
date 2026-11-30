@@ -51,13 +51,13 @@ def judge_master_payload(
 ) -> tuple[bool, str]:
     """Turn a ``/health`` payload into an overall verdict plus a reason."""
     if not payload:
-        return False, "健康检查无响应"
+        return False, "health check returned empty response"
     if not payload.get("ok"):
-        return False, "服务自报异常 (ok=false)"
+        return False, "service reported unhealthy (ok=false)"
     if require_scheduler and not payload.get("scheduler_running", True):
-        return False, "调度器未运行"
+        return False, "scheduler is not running"
     if require_db and not payload.get("db_ok", True):
-        return False, "数据库不可用"
+        return False, "database is unavailable"
     return True, ""
 
 
@@ -71,9 +71,9 @@ def probe_master(
 ) -> tuple[bool, str]:
     status, payload = _fetch(master_health_url(host, port), timeout)
     if status == 0:
-        return False, f"健康检查连接失败 {host}:{port}"
+        return False, f"health check connection failed ({host}:{port})"
     if not (200 <= status < 500):
-        return False, f"健康检查返回 HTTP {status}"
+        return False, f"health check returned HTTP {status}"
     return judge_master_payload(
         payload, require_scheduler=require_scheduler, require_db=require_db
     )
@@ -101,11 +101,11 @@ def probe_satellite(
         # should not be reported differently from a dead listener.
         if _tcp_reachable(listen_port, timeout):
             return True, ""
-        return False, f"卫星端口不可达 {listen_port}"
+        return False, f"satellite port unreachable ({listen_port})"
     if not (200 <= status < 500):
-        return False, f"卫星健康检查返回 HTTP {status}"
+        return False, f"satellite health check returned HTTP {status}"
     if payload and payload.get("ok") is False:
-        return False, "卫星自报异常 (ok=false)"
+        return False, "satellite reported unhealthy (ok=false)"
     return True, ""
 
 
