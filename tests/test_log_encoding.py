@@ -111,7 +111,8 @@ class WindowsTaskImportEncodingTests(unittest.TestCase):
             codecs.BOM_UTF16_LE + WINDOWS_TASK_XML.encode("utf-16-le"),
         )
         self.assertEqual(preview["source"], "windows-task-scheduler")
-        self.assertIn("每日数据报表", str(preview["definition"]))
+        self.assertIn("name: DailyReport", str(preview["definition"]))
+        self.assertIn("管理员", str(preview["definition"]))
 
     def test_import_preview_accepts_utf16_xml_without_bom(self) -> None:
         preview = _prepare_import_preview(
@@ -119,7 +120,8 @@ class WindowsTaskImportEncodingTests(unittest.TestCase):
             WINDOWS_TASK_XML.encode("utf-16-be"),
         )
         self.assertEqual(preview["source"], "windows-task-scheduler")
-        self.assertIn("每日数据报表", str(preview["definition"]))
+        self.assertIn("name: DailyReport", str(preview["definition"]))
+        self.assertIn("管理员", str(preview["definition"]))
 
     def test_import_preview_still_accepts_utf8_xml_string(self) -> None:
         preview = _prepare_import_preview("daily-report.xml", WINDOWS_TASK_XML)

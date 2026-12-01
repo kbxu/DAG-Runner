@@ -322,6 +322,7 @@ class DatabaseNotifier(Notifier):
                         continue
                     scoped = WorkflowEvent(
                         workflow_name=event.workflow_name,
+                        workflow_title=event.workflow_title,
                         run_id=event.run_id,
                         status=event.status,
                         recipients=targets,
@@ -336,6 +337,7 @@ class DatabaseNotifier(Notifier):
                 elif channel["channel_type"] == "feishu":
                     scoped = WorkflowEvent(
                         workflow_name=event.workflow_name,
+                        workflow_title=event.workflow_title,
                         run_id=event.run_id,
                         status=event.status,
                         recipients=targets,

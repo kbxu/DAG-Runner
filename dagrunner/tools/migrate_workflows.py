@@ -190,12 +190,11 @@ def convert_windows_task_scheduler_definition(
         raise ValueError("XML root is not a Windows Task Scheduler Task")
 
     uri = _xml_text(root, "task:RegistrationInfo/task:URI", ns)
-    source_name = (uri or source_stem).strip("\\/").split("\\")[-1] or source_stem
+    uri_name = uri.strip("\\/").split("\\")[-1].strip() if uri else ""
+    source_name = uri_name or source_stem
     base_name = f"wts_{_identifier(source_name)}"
-    description = (
-        _xml_text(root, "task:RegistrationInfo/task:Description", ns)
-        or source_name
-    )
+    xml_description = _xml_text(root, "task:RegistrationInfo/task:Description", ns)
+    workflow_title = uri_name or xml_description or source_stem
     author = _xml_text(root, "task:RegistrationInfo/task:Author", ns)
     source_enabled = _xml_bool(
         _xml_text(root, "task:Settings/task:Enabled", ns), default=True
@@ -248,13 +247,6 @@ def convert_windows_task_scheduler_definition(
         )
     if not actions:
         raise ValueError("Windows task contains no convertible Exec actions")
-
-    timeout = _iso_duration_seconds(
-        _xml_text(root, "task:Settings/task:ExecutionTimeLimit", ns)
-    )
-    if timeout:
-        for _, task in actions:
-            task["timeout"] = timeout
 
     logon_type = _xml_text(root, "task:Principals/task:Principal/task:LogonType", ns)
     user_id = _xml_text(root, "task:Principals/task:Principal/task:UserId", ns)
@@ -314,7 +306,7 @@ def convert_windows_task_scheduler_definition(
         "requires_manual_review": bool(warnings),
     }
     config: dict[str, Any] = {
-        "name": description,
+        "name": workflow_title,
     }
     if setup.strip():
         config["setup"] = setup.strip()

@@ -103,23 +103,25 @@ class FeishuNotifier(Notifier):
         self.config = config
 
     def on_workflow_success(self, event: WorkflowEvent) -> None:
-        title = f"{self.config.subject_prefix} 工作流成功：{event.workflow_name}"
+        title = f"{self.config.subject_prefix} 工作流成功：{event.display_title}"
         lines = [
             f"状态：{event.status}",
+            f"工作流 ID：{event.workflow_name}",
             f"Run ID：{event.run_id}",
         ]
         self._send_post(title, lines, mentions=event.recipients or self.config.mention_mobiles)
 
     def on_workflow_failed(self, event: WorkflowEvent) -> None:
-        title = f"{self.config.subject_prefix} 工作流失败：{event.workflow_name}"
+        title = f"{self.config.subject_prefix} 工作流失败：{event.display_title}"
         lines = [
             f"状态：{event.status}",
+            f"工作流 ID：{event.workflow_name}",
             f"Run ID：{event.run_id}",
         ]
         if event.error_message:
             lines.append(f"错误信息：{event.error_message}")
         for failure in event.failed_tasks[:5]:
-            detail = f"- {failure.task_name}"
+            detail = f"- {failure.display_name}"
             if failure.exit_code is not None:
                 detail += f" (exit {failure.exit_code})"
             if failure.error_message:

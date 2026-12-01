@@ -613,6 +613,11 @@ class WorkflowRunner:
             failures = tuple(
                 TaskFailure(
                     task_name=row["task_name"],
+                    task_title=(
+                        workflow.tasks[row["task_name"]].description
+                        if row["task_name"] in workflow.tasks
+                        else ""
+                    ),
                     exit_code=row["exit_code"],
                     error_message=row["error_message"],
                     log_file=row["log_file"],
@@ -622,6 +627,7 @@ class WorkflowRunner:
             )
             event = WorkflowEvent(
                 workflow_name=workflow.name,
+                workflow_title=workflow.description or workflow.name,
                 run_id=run_id,
                 status=status,
                 recipients=notification.recipients,

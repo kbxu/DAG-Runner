@@ -68,13 +68,14 @@ def build_email_message(config: EmailConfig, event: WorkflowEvent) -> EmailMessa
     status = "SUCCESS" if event.status == "SUCCESS" else "FAILED"
     message = EmailMessage()
     message["Subject"] = (
-        f"{config.subject_prefix} {status} - {event.workflow_name}"
+        f"{config.subject_prefix} {status} - {event.display_title}"
     )
     message["From"] = config.sender
     message["To"] = ", ".join(event.recipients)
     lines = [
         f"Status: {status}",
-        f"Workflow: {event.workflow_name}",
+        f"Workflow: {event.display_title}",
+        f"Workflow ID: {event.workflow_name}",
         f"Run ID: {event.run_id}",
     ]
     if status == "FAILED":
@@ -83,7 +84,7 @@ def build_email_message(config: EmailConfig, event: WorkflowEvent) -> EmailMessa
             lines.extend(
                 (
                     "",
-                    f"Failed task: {failure.task_name}",
+                    f"Failed task: {failure.display_name}",
                     f"Exit code: {failure.exit_code if failure.exit_code is not None else 'N/A'}",
                     f"Error: {failure.error_message or 'No error details were provided.'}",
                 )

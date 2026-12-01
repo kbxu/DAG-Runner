@@ -135,7 +135,8 @@ tasks:
         preview = _prepare_import_preview("report.yaml", definition)
 
         self.assertEqual(preview["source"], "dag-runner")
-        self.assertEqual(preview["definition"], definition)
+        self.assertIn("name: report-复制", str(preview["definition"]))
+        self.assertIn("command: echo report", str(preview["definition"]))
 
     def test_schedule_yaml_accepts_multiple_crons_and_deduplicates(self) -> None:
         workflow = Workflow.from_yaml(

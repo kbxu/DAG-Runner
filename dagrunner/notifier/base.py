@@ -15,6 +15,14 @@ class TaskFailure:
     exit_code: int | None = None
     error_message: str | None = None
     log_file: str | None = None
+    task_title: str = ""
+
+    @property
+    def display_name(self) -> str:
+        title = self.task_title.strip()
+        if title and title != self.task_name:
+            return f"{title} ({self.task_name})"
+        return self.task_name
 
 
 @dataclass(frozen=True)
@@ -25,6 +33,11 @@ class WorkflowEvent:
     recipients: tuple[str, ...]
     error_message: str | None = None
     failed_tasks: tuple[TaskFailure, ...] = ()
+    workflow_title: str = ""
+
+    @property
+    def display_title(self) -> str:
+        return self.workflow_title.strip() or self.workflow_name
 
 
 @dataclass(frozen=True)

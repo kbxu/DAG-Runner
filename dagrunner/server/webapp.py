@@ -1220,6 +1220,18 @@ def create_app(
     def export_workflow_yaml(workflow_name: str):
         _require_permission(workflow_name, "read")
         definition = registry.definition(workflow_name)
+        row = registry.rows.get(workflow_name)
+        display_name = str(row["name"]).strip() if row and row["name"] else ""
+        if display_name:
+            try:
+                parsed_yaml = yaml.safe_load(definition)
+            except yaml.YAMLError:
+                parsed_yaml = None
+            if isinstance(parsed_yaml, dict) and not str(
+                parsed_yaml.get("name") or parsed_yaml.get("description") or ""
+            ).strip():
+                ordered = {"name": display_name, **{k: v for k, v in parsed_yaml.items() if k != "name"}}
+                definition = dump_workflow_yaml(ordered)
         return Response(
             definition,
             mimetype="application/yaml",
@@ -1935,10 +1947,22 @@ def _prepare_import_preview(filename: str, content: str | bytes) -> dict[str, ob
         Workflow.from_yaml(text, fallback_name=Path(filename).stem)
     except WorkflowError as exc:
         raise ServiceError(f"无法识别工作流来源：{exc}") from exc
+    copied_definition = text
+    try:
+        raw_yaml = yaml.safe_load(text)
+    except yaml.YAMLError:
+        raw_yaml = None
+    if isinstance(raw_yaml, dict):
+        orig_title = str(
+            raw_yaml.get("name") or raw_yaml.get("description") or ""
+        ).strip() or Path(filename).stem
+        copied_name = f"{orig_title}-复制"
+        ordered = {"name": copied_name, **{k: v for k, v in raw_yaml.items() if k != "name"}}
+        copied_definition = dump_workflow_yaml(ordered)
     return {
         "source": "dag-runner",
         "source_label": "DAG Runner YAML",
-        "definition": text,
+        "definition": copied_definition,
         "warnings": [],
         "filename": filename,
     }
