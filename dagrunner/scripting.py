@@ -304,10 +304,24 @@ def default_env() -> dict[str, str]:
 
     # Runtime-only variables (not persisted in the registry), e.g. SystemRoot,
     # USERNAME. Skip conda's tweaks and PROMPT, which conda rewrites.
+    # Identity vars must always reflect the actual running process account
+    # (HKLM\...\Environment on Windows Server often stores USERNAME=SYSTEM).
     skip = {"PROMPT", "_CE_CONDA", "_CE_M"}
+    runtime_override = {
+        "USERNAME",
+        "USERDOMAIN",
+        "USERDOMAIN_ROAMINGPROFILE",
+        "USERPROFILE",
+        "HOMEPATH",
+        "HOMEDRIVE",
+        "APPDATA",
+        "LOCALAPPDATA",
+    }
     for name, value in os.environ.items():
         up = name.upper()
-        if up in upper_to_key or up in skip or up.startswith("CONDA"):
+        if up in skip or up.startswith("CONDA"):
+            continue
+        if up in upper_to_key and up not in runtime_override:
             continue
         put(name, value)
 
