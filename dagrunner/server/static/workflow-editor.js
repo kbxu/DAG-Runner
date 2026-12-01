@@ -515,9 +515,7 @@ function scheduleSummaryBadge(schedule, timeout) {
       ? `<span class="tf-meta-pill">未定时${timeoutPart}</span>`
       : '<span class="tf-meta-pill muted">未配置</span>';
   }
-  const stateLabel = schedule.enabled ? '已启用' : '未启用';
-  const cls = schedule.enabled ? 'active' : 'muted';
-  return `<span class="tf-meta-pill ${cls}">${crons.length} 条 · ${stateLabel}${timeoutPart}</span>`;
+  return `<span class="tf-meta-pill">${crons.length} 条定时${timeoutPart}</span>`;
 }
 
 function setupSummaryBadge(model) {
@@ -572,7 +570,6 @@ function schedulePanelHtml(model, options = {}) {
           <span class="schedule-label">总超时(秒)</span>
           <input type="number" step="1" min="0" data-field="workflow-timeout" value="${esc(workflowTimeout)}" placeholder="0 不限"${disabled}>
         </div>
-        <label class="schedule-check"><input type="checkbox" data-field="schedule-enabled"${schedule.enabled ? ' checked' : ''}${hasCron && !readOnly ? '' : ' disabled'}> 启用定时<span class="schedule-note">（${t("需至少一条有效定时")}）</span></label>
       </div>
       <div id="tfScheduleRows">${rows}</div>
       <p class="form-hint">5 字段 Cron，如每小时第 10 分钟 <code>10 * * * *</code>，每天 10:00 <code>0 10 * * *</code>；总超时填整数（秒），<code>0</code> 表示无超时限制</p>

@@ -211,10 +211,13 @@ class Watchdog:
     def _access_url(self) -> str:
         if self.role == "master":
             host = (self.settings.host or "").strip()
-            display_host = "127.0.0.1" if host in ("", "0.0.0.0", "::") else host
-            return f"http://{display_host}:{self.settings.port}"
+            port = self.settings.port
+            if host in ("0.0.0.0", "::"):
+                return f"bind={host}:{port}, url=http://127.0.0.1:{port}"
+            display_host = host or "127.0.0.1"
+            return f"url=http://{display_host}:{port}"
         if self.settings.listen_port > 0:
-            return f"https://127.0.0.1:{self.settings.listen_port}"
+            return f"url=https://127.0.0.1:{self.settings.listen_port}"
         return ""
 
     # -- public API ---------------------------------------------------------
@@ -632,7 +635,7 @@ class Watchdog:
                     last_error="",
                 )
                 url = self._access_url()
-                url_part = f", url={url}" if url else ""
+                url_part = f", {url}" if url else ""
                 verb = "started" if is_initial else "restarted"
                 self._log(f"service {verb} successfully (pid={proc.pid}{url_part})")
                 return True

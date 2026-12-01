@@ -1125,17 +1125,18 @@ def create_app(
             database.set_workflow_runner(workflow_name, runner)
         registry.refresh()
         schedule = parsed.schedule
-        try:
-            schedules.update(
-                workflow_name,
-                schedule.crons if schedule else [DEFAULT_SCHEDULE_CRON],
-                schedule.timezone if schedule else DEFAULT_SCHEDULE_TIMEZONE,
-                False,
-            )
-        except Exception:
-            database.delete_workflow(workflow_name)
-            registry.refresh()
-            raise
+        if schedule and schedule.crons:
+            try:
+                schedules.update(
+                    workflow_name,
+                    schedule.crons,
+                    schedule.timezone or DEFAULT_SCHEDULE_TIMEZONE,
+                    False,
+                )
+            except Exception:
+                database.delete_workflow(workflow_name)
+                registry.refresh()
+                raise
         return jsonify({"ok": True, "id": workflow_name, "name": display_name}), 201
 
     @app.post("/api/workflows/import-preview")

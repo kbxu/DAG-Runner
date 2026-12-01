@@ -1281,16 +1281,17 @@ function openWorkflowImportEditor(title, definition, nextId, submitLabel, source
   openModal(title, `<div class="form-stack">${source}${warnings}<div class="form-grid"><label>${t("拟分配 ID")}<input value="${esc(nextId)}" readonly></label>${workflowNameInput("importWorkflowName",split.name)}</div><label>${t("运行位置")}<select id="importRunner" class="ui-select" onchange="onRunnerSelectChange('importDefinition', this.value)">${runnerOptions(detectTopLevelRunner(split.definition) || "local")}</select></label><label class="yaml-editor-label">${t("工作流 YAML")}${yamlEditor("importDefinition",split.definition,true)}</label><span class="form-hint"><i class="yaml-key-sample">${t("高亮字段")}</i>${t("会在导入或运行时使用；migration 仅作来源信息，导入后的定时由数据库单独管理。")}</span><button class="button" onclick="submitImportWorkflow()">${esc(submitLabel)}</button></div>`, false);
 }
 async function openNewWorkflow() {
-  pendingImportFilename = "dagr_example_pipeline.yaml";
+  pendingImportFilename = "new_workflow.yaml";
   pendingImportSuccessVerb = "新增";
   try {
-    const [definition,nextId]=await Promise.all([api("/api/workflows/example-definition"),api("/api/workflows/next-id")]);
-    openWorkflowImportEditor(t("创建"),definition,nextId.id,t("新增"));
-  } catch(e) { toast(t("加载示例工作流失败：{error}",{error:e.message}),true); }
+    const nextId = await api("/api/workflows/next-id");
+    const blankDefinition = 'name: ""\ntasks: {}\n';
+    openWorkflowImportEditor(t("创建"), blankDefinition, nextId.id, t("新增"));
+  } catch(e) { toast(t("初始化工作流失败：{error}",{error:e.message}),true); }
 }
 function openImportWorkflow() {
   openModal(t("新建工作流"), `<div class="import-choice">
-    <button type="button" class="import-choice-option" onclick="openNewWorkflow()"><strong>${t("创建")}</strong><span>${t("从示例工作流开始创建，可编辑 YAML")}</span></button>
+    <button type="button" class="import-choice-option" onclick="openNewWorkflow()"><strong>${t("创建")}</strong><span>${t("从空白工作流开始创建")}</span></button>
     <button type="button" class="import-choice-option" onclick="openImportWorkflowFile('.yaml,.yml,text/yaml,application/yaml')"><strong>${t("DAG Runner YAML 文件")}</strong><span>${t("选择「导出 YAML」生成的 .yaml 文件")}</span></button>
     <button type="button" class="import-choice-option" onclick="openImportWorkflowFile('.xml,text/xml,application/xml')"><strong>${t("Windows 计划任务文件")}</strong><span>${t("选择导出的 .xml 计划任务文件")}</span></button>
     <button type="button" class="import-choice-option" onclick="openImportWorkflowFile('.json,application/json')"><strong>${t("DolphinScheduler 导出文件")}</strong><span>${t("选择导出的 .json 工作流定义")}</span></button>
