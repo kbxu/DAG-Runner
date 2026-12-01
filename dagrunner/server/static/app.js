@@ -810,7 +810,8 @@ function renderNotifierChannelForm(editing) {
         <label class="channel-wide">签名密钥 Secret（可选）<input id="chSecret" type="password" autocomplete="new-password" placeholder="${esc(cfg.has_secret ? "已保存；留空不修改" : "开启签名校验时填写")}"></label>
         <label>${t("主题前缀")}<input id="chPrefix" value="${esc(cfg.subject_prefix || "[DAG Runner]")}"></label>
         <label>${t("超时（秒）")}<input id="chTimeout" required type="number" min="1" step="0.1" value="${esc(cfg.timeout ?? 10)}"></label>
-        <label class="channel-wide">默认 @手机号（可选，逗号分隔）<input id="chMobiles" value="${esc((cfg.mention_mobiles || []).join(", "))}" placeholder="13800138000"></label>
+        <label class="channel-wide">默认 @ 成员（可选，填飞书 user_id / 拼音 / open_id / all，逗号分隔）<input id="chMobiles" value="${esc((cfg.mention_mobiles || []).join(", "))}" placeholder="如：zhangsan, all"></label>
+        <span class="form-hint channel-wide" style="margin:0">通过飞书富文本 <code>{"tag":"at","user_id":"..."}</code> 发送，支持填写员工 user_id（如拼音）、open_id 或 <code>all</code>（@所有人）。</span>
       </div>`;
   return `<div class="notif-form-card">
     <div class="notif-form-head">
@@ -1577,7 +1578,7 @@ let wfNotifChannels = [];
 function wfNotificationRuleRowHtml(rule, channels) {
   const chOptions = channels.map(ch => `<option value="${esc(ch.id)}"${rule.channel_id === ch.id ? " selected" : ""}>[${ch.channel_type === "feishu" ? "飞书" : "邮箱"}] ${esc(ch.name)}${ch.enabled ? "" : "（已停用）"}</option>`).join("");
   const selectedCh = channels.find(ch => ch.id === rule.channel_id) || channels[0];
-  const placeholder = selectedCh?.channel_type === "feishu" ? "可选 @手机号，逗号分隔（留空直接发群）" : "收件邮箱，逗号或分号分隔";
+  const placeholder = selectedCh?.channel_type === "feishu" ? "可选：填飞书 user_id（如拼音）/ open_id / all，逗号分隔" : "收件邮箱，逗号或分号分隔";
   return `<div class="wf-notif-row">
     <select class="ui-select wf-notif-channel" onchange="onWfNotifChannelChange(this)">${chOptions}</select>
     <select class="ui-select wf-notif-sendon">
@@ -1595,7 +1596,7 @@ function onWfNotifChannelChange(select) {
   const ch = wfNotifChannels.find(item => item.id === select.value);
   const input = row?.querySelector(".wf-notif-targets");
   if (input) {
-    input.placeholder = ch?.channel_type === "feishu" ? "可选 @手机号，逗号分隔（留空直接发群）" : "收件邮箱，逗号或分号分隔";
+    input.placeholder = ch?.channel_type === "feishu" ? "可选：填飞书 user_id（如拼音）/ open_id / all，逗号分隔" : "收件邮箱，逗号或分号分隔";
   }
 }
 

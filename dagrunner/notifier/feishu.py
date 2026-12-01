@@ -29,6 +29,53 @@ def build_feishu_sign(timestamp: str, secret: str) -> str:
     return base64.b64encode(digest).decode("utf-8")
 
 
+def _parse_feishu_mention(raw: str) -> dict[str, str] | None:
+    """Build one Feishu ``post`` ``at`` tag: ``{'tag': 'at', 'user_id': ...}``."""
+    token = str(raw or "").strip()
+    if not token:
+        return None
+    lower = token.lstrip("@").lower()
+    if lower in ("all", "所有人"):
+        return {"tag": "at", "user_id": "all", "user_name": "所有人"}
+    for sep in (":", "|"):
+        if sep in token:
+            uid, label = token.split(sep, 1)
+            uid = uid.strip().lstrip("@")
+            label = label.strip()
+            if uid:
+                tag: dict[str, str] = {"tag": "at", "user_id": uid}
+                if label:
+                    tag["user_name"] = label
+                return tag
+    uid = token.lstrip("@")
+    return {"tag": "at", "user_id": uid} if uid else None
+
+
+def build_feishu_post(
+    title: str,
+    lines: list[str],
+    *,
+    mentions: tuple[str, ...] = (),
+) -> dict[str, object]:
+    """Build a Feishu ``post.zh_cn`` payload with ``{'tag': 'at', 'user_id': ...}``."""
+    content: list[list[dict[str, str]]] = [
+        [{"tag": "text", "text": str(line)}]
+        for line in lines
+        if line is not None and str(line) != ""
+    ]
+    at_row: list[dict[str, str]] = []
+    for item in mentions:
+        tag = _parse_feishu_mention(item)
+        if tag is None:
+            continue
+        if at_row:
+            at_row.append({"tag": "text", "text": " "})
+        at_row.append(tag)
+    if at_row:
+        content.append(at_row)
+    return {"title": title, "content": content}
+
+
 def build_feishu_text(
     title: str,
     lines: list[str],
@@ -37,14 +84,20 @@ def build_feishu_text(
 ) -> str:
     body = [title, *lines]
     if mention_mobiles:
-        mentions = " ".join(f"@{mobile}" for mobile in mention_mobiles if mobile)
-        if mentions:
-            body.append(mentions)
+        tags = []
+        for item in mention_mobiles:
+            parsed = _parse_feishu_mention(item)
+            if parsed:
+                tags.append(
+                    f'<at user_id="{parsed["user_id"]}">{parsed.get("user_name", "")}</at>'
+                )
+        if tags:
+            body.append(" ".join(tags))
     return "\n".join(line for line in body if line is not None)
 
 
 class FeishuNotifier(Notifier):
-    """飞书自定义机器人通知（支持 Webhook + 可选密钥签名）。"""
+    """飞书自定义机器人通知（支持富文本 post + @user_id + 可选密钥签名）。"""
 
     def __init__(self, config: FeishuConfig):
         self.config = config
@@ -55,7 +108,7 @@ class FeishuNotifier(Notifier):
             f"状态：{event.status}",
             f"Run ID：{event.run_id}",
         ]
-        self._send(build_feishu_text(title, lines, mention_mobiles=event.recipients or self.config.mention_mobiles))
+        self._send_post(title, lines, mentions=event.recipients or self.config.mention_mobiles)
 
     def on_workflow_failed(self, event: WorkflowEvent) -> None:
         title = f"{self.config.subject_prefix} 工作流失败：{event.workflow_name}"
@@ -72,21 +125,31 @@ class FeishuNotifier(Notifier):
             if failure.error_message:
                 detail += f": {failure.error_message}"
             lines.append(detail)
-        self._send(build_feishu_text(title, lines, mention_mobiles=event.recipients or self.config.mention_mobiles))
+        self._send_post(title, lines, mentions=event.recipients or self.config.mention_mobiles)
 
     def on_watchdog_event(self, event: WatchdogEvent) -> None:
         title = f"{self.config.subject_prefix} WATCHDOG {event.action} ({event.role})"
         lines = [event.message]
-        self._send(build_feishu_text(title, lines, mention_mobiles=self.config.mention_mobiles))
+        self._send_post(title, lines, mentions=self.config.mention_mobiles)
 
     def send_test(self, message: str = "这是一条来自 DAG Runner 的飞书通知测试消息。") -> None:
         title = f"{self.config.subject_prefix} 通知渠道测试"
-        self._send(build_feishu_text(title, [message], mention_mobiles=self.config.mention_mobiles))
+        self._send_post(title, [message], mentions=self.config.mention_mobiles)
 
-    def _send(self, text: str) -> None:
+    def _send_post(
+        self,
+        title: str,
+        lines: list[str],
+        *,
+        mentions: tuple[str, ...] = (),
+    ) -> None:
         payload: dict[str, object] = {
-            "msg_type": "text",
-            "content": {"text": text},
+            "msg_type": "post",
+            "content": {
+                "post": {
+                    "zh_cn": build_feishu_post(title, lines, mentions=mentions),
+                }
+            },
         }
         if self.config.secret:
             timestamp = str(int(time.time()))
