@@ -1,5 +1,156 @@
 let workflowEditor = null;
 
+const DAG_ZOOM_MIN = 0.3;
+const DAG_ZOOM_MAX = 2.5;
+const DAG_ZOOM_STEP = 1.12;
+
+function getDagZoomState(scroller) {
+  if (!scroller) return null;
+  if (!scroller._dagZoom) {
+    scroller._dagZoom = { zoom: 1, badge: null, justPanned: false };
+  }
+  return scroller._dagZoom;
+}
+
+function updateDagZoomBadge(scroller) {
+  const state = getDagZoomState(scroller);
+  if (!state?.badge) return;
+  const pct = Math.round(state.zoom * 100);
+  state.badge.textContent = `${pct}%`;
+  state.badge.classList.toggle('is-zoomed', pct !== 100);
+}
+
+function applyDagZoom(scroller) {
+  const state = getDagZoomState(scroller);
+  if (!state) return;
+  const svg = scroller.querySelector('svg.dag-canvas');
+  if (!svg) {
+    scroller.classList.remove('is-pannable');
+    updateDagZoomBadge(scroller);
+    return;
+  }
+  let baseWidth = parseFloat(svg.dataset.baseWidth || '');
+  let baseHeight = parseFloat(svg.dataset.baseHeight || '');
+  if (!baseWidth || !baseHeight) {
+    const vb = (svg.getAttribute('viewBox') || '').trim().split(/\s+/).map(Number);
+    baseWidth = (vb.length === 4 && vb[2] > 0) ? vb[2] : parseFloat(svg.getAttribute('width') || '0');
+    baseHeight = (vb.length === 4 && vb[3] > 0) ? vb[3] : parseFloat(svg.getAttribute('height') || '0');
+    if (baseWidth > 0 && baseHeight > 0) {
+      svg.dataset.baseWidth = String(baseWidth);
+      svg.dataset.baseHeight = String(baseHeight);
+    }
+  }
+  if (baseWidth > 0 && baseHeight > 0) {
+    const z = state.zoom;
+    svg.setAttribute('width', String(Math.round(baseWidth * z)));
+    svg.setAttribute('height', String(Math.round(baseHeight * z)));
+    svg.style.minWidth = z < 1 ? '0' : '';
+    svg.style.marginInline = z < 1 ? 'auto' : '';
+  }
+  scroller.classList.add('is-pannable');
+  updateDagZoomBadge(scroller);
+}
+
+function attachDagPanZoom(panel) {
+  const scroller = panel?.querySelector('.dag-scroll');
+  if (!scroller || scroller.dataset.panZoomBound === '1') return;
+  scroller.dataset.panZoomBound = '1';
+  const state = getDagZoomState(scroller);
+
+  const heading = panel.querySelector('.preview-heading');
+  if (heading && !heading.querySelector('.dag-zoom-badge')) {
+    const badge = document.createElement('button');
+    badge.type = 'button';
+    badge.className = 'dag-zoom-badge';
+    badge.title = t('Ctrl + 滚轮缩放，空白处拖拽平移，点击重置为 100%');
+    badge.textContent = '100%';
+    badge.addEventListener('click', () => {
+      state.zoom = 1;
+      applyDagZoom(scroller);
+    });
+    const titleEl = heading.querySelector('strong');
+    if (titleEl) {
+      const group = document.createElement('span');
+      group.className = 'preview-heading-title';
+      titleEl.before(group);
+      group.append(titleEl, badge);
+    } else {
+      heading.append(badge);
+    }
+    state.badge = badge;
+  }
+
+  scroller.addEventListener('wheel', event => {
+    if (!event.ctrlKey && !event.metaKey) return;
+    const svg = scroller.querySelector('svg.dag-canvas');
+    if (!svg) return;
+    event.preventDefault();
+    const prevZoom = state.zoom;
+    const factor = event.deltaY < 0 ? DAG_ZOOM_STEP : 1 / DAG_ZOOM_STEP;
+    const nextZoom = Math.min(DAG_ZOOM_MAX, Math.max(DAG_ZOOM_MIN, prevZoom * factor));
+    if (Math.abs(nextZoom - prevZoom) < 0.001) return;
+
+    const scrollerRect = scroller.getBoundingClientRect();
+    const cursorX = event.clientX - scrollerRect.left;
+    const cursorY = event.clientY - scrollerRect.top;
+    const prevSvgRect = svg.getBoundingClientRect();
+    const prevOffsetX = prevSvgRect.left - scrollerRect.left + scroller.scrollLeft;
+    const prevOffsetY = prevSvgRect.top - scrollerRect.top + scroller.scrollTop;
+    const relX = (scroller.scrollLeft + cursorX - prevOffsetX) / (prevSvgRect.width || 1);
+    const relY = (scroller.scrollTop + cursorY - prevOffsetY) / (prevSvgRect.height || 1);
+
+    state.zoom = nextZoom;
+    applyDagZoom(scroller);
+
+    const nextSvgRect = svg.getBoundingClientRect();
+    const nextOffsetX = nextSvgRect.left - scrollerRect.left + scroller.scrollLeft;
+    const nextOffsetY = nextSvgRect.top - scrollerRect.top + scroller.scrollTop;
+    scroller.scrollLeft = nextOffsetX + relX * nextSvgRect.width - cursorX;
+    scroller.scrollTop = nextOffsetY + relY * nextSvgRect.height - cursorY;
+  }, { passive: false });
+
+  scroller.addEventListener('mousedown', event => {
+    if (event.button !== 0) return;
+    if (event.target.closest('.dag-node')) return;
+    if (!scroller.querySelector('svg.dag-canvas')) return;
+    // Ignore drags that start on the native scrollbars.
+    const rect = scroller.getBoundingClientRect();
+    if (event.clientX - rect.left >= scroller.clientWidth || event.clientY - rect.top >= scroller.clientHeight) {
+      return;
+    }
+    event.preventDefault();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const startScrollLeft = scroller.scrollLeft;
+    const startScrollTop = scroller.scrollTop;
+    let moved = false;
+
+    const onMove = moveEvent => {
+      const dx = moveEvent.clientX - startX;
+      const dy = moveEvent.clientY - startY;
+      if (!moved && (Math.abs(dx) > 3 || Math.abs(dy) > 3)) {
+        moved = true;
+        scroller.classList.add('is-panning');
+      }
+      if (moved) {
+        scroller.scrollLeft = startScrollLeft - dx;
+        scroller.scrollTop = startScrollTop - dy;
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      scroller.classList.remove('is-panning');
+      if (moved) {
+        state.justPanned = true;
+        setTimeout(() => { state.justPanned = false; }, 0);
+      }
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  });
+}
+
 // Shared shell for editing, workflow inspection and run inspection.
 function mountWorkflowFrame(left, graph, onDirection) {
   const layout = document.createElement('div');
@@ -7,6 +158,7 @@ function mountWorkflowFrame(left, graph, onDirection) {
   left.before(layout);
   graph.classList.add('workflow-preview');
   layout.append(left, graph);
+  attachDagPanZoom(graph);
   const card = document.querySelector('#modal .modal-card');
   card.classList.add('workflow-editor-card');
   const toggle = document.createElement('button');
@@ -49,6 +201,7 @@ function initWorkflowEditor() {
   panel.innerHTML = `<div class="preview-heading"><strong>实时工作流预览</strong><span id="previewStatus" class="preview-status-pill" aria-live="polite"></span></div><div id="previewGraph" class="dag-scroll"><div class="dag-empty">正在加载预览…</div></div>`;
   panel.addEventListener('mousedown', event => event.preventDefault());
   panel.querySelector('#previewGraph')?.addEventListener('click', event => {
+    if (event.currentTarget?._dagZoom?.justPanned) return;
     if (event.target.closest('.dag-node')) return;
     clearPreviewSelection();
   });
@@ -177,6 +330,7 @@ function renderPreviewGraph(editor, statusOverride = null) {
       node.classList.toggle('preview-selected', node.dataset.task === editor.selected);
     });
   }
+  applyDagZoom(graph);
   graph.scrollTop = scrollTop;
   graph.scrollLeft = scrollLeft;
   if (typeof fitMaximizedCardWidth === "function") fitMaximizedCardWidth();

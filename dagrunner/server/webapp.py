@@ -1240,6 +1240,76 @@ def create_app(
             },
         )
 
+    @app.post("/api/workflows/<workflow_name>/copy")
+    def copy_workflow(workflow_name: str):
+        if not account_service.can_create(g.current_user):
+            raise AccessDenied("permission denied", 403)
+        _require_permission(workflow_name, "read")
+        definition = registry.definition(workflow_name)
+        source_workflow = registry.get(workflow_name)
+        row = registry.rows.get(workflow_name)
+        orig_title = (
+            (str(row["name"]).strip() if row and row["name"] else "")
+            or source_workflow.description.strip()
+            or workflow_name
+        )
+        copied_name = f"{orig_title}-copy"
+        try:
+            raw_yaml = yaml.safe_load(definition)
+        except yaml.YAMLError:
+            raw_yaml = None
+        if isinstance(raw_yaml, dict):
+            ordered = {
+                "name": copied_name,
+                **{k: v for k, v in raw_yaml.items() if k != "name"},
+            }
+            definition = dump_workflow_yaml(ordered)
+        definition, _ = _unique_import_definition(
+            definition,
+            copied_name,
+            registry,
+            regenerate_all=True,
+        )
+        parsed = Workflow.from_yaml(definition, fallback_name=copied_name)
+        runner = (
+            (str(row["runner"]).strip() if row and row["runner"] else "")
+            or (source_workflow.runner or "local").strip()
+            or "local"
+        )
+        definition = _apply_runner_to_definition(definition, runner)
+        try:
+            new_row = database.create_workflow(copied_name, definition)
+        except ValueError as exc:
+            raise ServiceError(str(exc)) from exc
+        new_workflow_name = new_row["workflow_key"]
+        if not g.is_admin and not g.unrestricted:
+            database.set_user_workflow(g.current_user, new_workflow_name, "edit")
+        if runner != "local":
+            database.set_workflow_runner(new_workflow_name, runner)
+        registry.refresh()
+        existing_schedule = database.get_schedule(workflow_name)
+        crons: list[str] = []
+        timezone_name = DEFAULT_SCHEDULE_TIMEZONE
+        if existing_schedule is not None:
+            crons = decode_cron_expressions(existing_schedule["cron_expression"])
+            timezone_name = existing_schedule["timezone"] or DEFAULT_SCHEDULE_TIMEZONE
+        elif parsed.schedule and parsed.schedule.crons:
+            crons = list(parsed.schedule.crons)
+            timezone_name = parsed.schedule.timezone or DEFAULT_SCHEDULE_TIMEZONE
+        if crons:
+            try:
+                schedules.update(
+                    new_workflow_name,
+                    crons,
+                    timezone_name,
+                    False,
+                )
+            except Exception:
+                database.delete_workflow(new_workflow_name)
+                registry.refresh()
+                raise
+        return jsonify({"ok": True, "id": new_workflow_name, "name": copied_name}), 201
+
     @app.get("/api/workflows/<workflow_name>/view")
     def workflow_view(workflow_name: str):
         _require_permission(workflow_name, "read")
@@ -1956,7 +2026,7 @@ def _prepare_import_preview(filename: str, content: str | bytes) -> dict[str, ob
         orig_title = str(
             raw_yaml.get("name") or raw_yaml.get("description") or ""
         ).strip() or Path(filename).stem
-        copied_name = f"{orig_title}-复制"
+        copied_name = f"{orig_title}-copy"
         ordered = {"name": copied_name, **{k: v for k, v in raw_yaml.items() if k != "name"}}
         copied_definition = dump_workflow_yaml(ordered)
     return {

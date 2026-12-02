@@ -23,7 +23,10 @@ class ImportPreviewTests(unittest.TestCase):
         preview = _prepare_import_preview("workflow_demo.yaml", DAG_RUNNER_YAML)
         self.assertEqual(preview["source"], "dag-runner")
         self.assertEqual(preview["source_label"], "DAG Runner YAML")
-        self.assertEqual(preview["definition"], DAG_RUNNER_YAML)
+        self.assertEqual(
+            preview["definition"],
+            DAG_RUNNER_YAML.replace("name: demo", "name: demo-copy", 1),
+        )
         self.assertEqual(preview["filename"], "workflow_demo.yaml")
 
     def test_dag_runner_yaml_with_schedule_and_notification(self) -> None:

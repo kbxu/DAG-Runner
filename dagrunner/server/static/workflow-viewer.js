@@ -503,14 +503,18 @@ function renderViewerGraph() {
     const {scrollTop, scrollLeft} = graph;
     graph.innerHTML = markup;
     view.graphMarkup = markup;
+    if (typeof applyDagZoom === 'function') applyDagZoom(graph);
     graph.scrollTop = scrollTop;
     graph.scrollLeft = scrollLeft;
+  } else if (typeof applyDagZoom === 'function') {
+    applyDagZoom(graph);
   }
   if (typeof fitMaximizedCardWidth === "function") fitMaximizedCardWidth();
   syncViewerSelectionClasses(view);
   if (!graph.dataset.blankClick) {
     graph.dataset.blankClick = '1';
     graph.addEventListener('click', event => {
+      if (graph._dagZoom?.justPanned) return;
       if (event.target.closest('.dag-node')) return;
       clearViewerSelection();
     });

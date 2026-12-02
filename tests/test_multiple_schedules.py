@@ -135,7 +135,7 @@ tasks:
         preview = _prepare_import_preview("report.yaml", definition)
 
         self.assertEqual(preview["source"], "dag-runner")
-        self.assertIn("name: report-复制", str(preview["definition"]))
+        self.assertIn("name: report-copy", str(preview["definition"]))
         self.assertIn("command: echo report", str(preview["definition"]))
 
     def test_schedule_yaml_accepts_multiple_crons_and_deduplicates(self) -> None:
@@ -322,6 +322,87 @@ tasks:
                 self.assertEqual(schedule["cron"], "* * * * *")
                 self.assertEqual(schedule["crons"], ["0 0 1 1 *", "* * * * *"])
                 self.assertEqual(len(schedule["entries"]), 2)
+            finally:
+                schedules.shutdown()
+
+    def test_copy_workflow_endpoint_creates_offline_copy_with_new_ids(self) -> None:
+        with TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            database_path = root / "state.db"
+            logs_path = root / "logs"
+            database = StateDatabase(database_path)
+            store_password(database, "tester", "test-password-1234")
+            row = database.create_workflow(
+                "daily-report",
+                """
+name: daily-report
+runner: office-win
+tasks:
+  task_111111111111:
+    description: step 1
+    command: echo step1
+  task_222222222222:
+    description: step 2
+    depends: [task_111111111111]
+    command: echo step2
+""",
+            )
+            database.set_workflow_runner(row["workflow_key"], "office-win")
+            app = create_app(
+                database_path=database_path,
+                logs_path=logs_path,
+                start_scheduler=False,
+                allow_insecure_remote_login=True,
+            )
+            registry = app.extensions["workflow_registry"]
+            schedules = app.extensions["schedule_service"]
+            registry.refresh()
+            schedules.scheduler.start()
+            try:
+                schedules.update(
+                    row["workflow_key"],
+                    ["0 9 * * *"],
+                    "Asia/Shanghai",
+                    True,
+                )
+                client = app.test_client()
+                login = client.post(
+                    "/api/auth/login",
+                    json={
+                        "username": "tester",
+                        "password_hash": client_password_hash("test-password-1234"),
+                    },
+                )
+                self.assertEqual(login.status_code, 200)
+
+                copy_resp = client.post(f"/api/workflows/{row['workflow_key']}/copy")
+                self.assertEqual(copy_resp.status_code, 201)
+                copied = copy_resp.get_json()
+                self.assertEqual(copied["name"], "daily-report-copy")
+                self.assertNotEqual(copied["id"], row["workflow_key"])
+
+                workflows = {
+                    item["name"]: item
+                    for item in client.get("/api/workflows").get_json()["workflows"]
+                }
+                orig_wf = workflows[row["workflow_key"]]
+                copy_wf = workflows[copied["id"]]
+                self.assertTrue(orig_wf["schedule"]["enabled"])
+                self.assertFalse(copy_wf["schedule"]["enabled"])
+                self.assertEqual(copy_wf["schedule"]["crons"], ["0 9 * * *"])
+                self.assertEqual(copy_wf["description"], "daily-report-copy")
+                self.assertEqual(copy_wf["runner"], "office-win")
+
+                orig_task_ids = {t["name"] for t in orig_wf["tasks"]}
+                copy_task_ids = {t["name"] for t in copy_wf["tasks"]}
+                self.assertEqual(len(copy_task_ids), 2)
+                self.assertTrue(orig_task_ids.isdisjoint(copy_task_ids))
+
+                by_desc = {t["description"]: t for t in copy_wf["tasks"]}
+                self.assertEqual(
+                    by_desc["step 2"]["depends"],
+                    [by_desc["step 1"]["name"]],
+                )
             finally:
                 schedules.shutdown()
 

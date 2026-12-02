@@ -486,6 +486,7 @@ function renderWorkflows() {
         }
         actions.push(`<button class="button ghost${notificationClass}" onclick='editNotification(${jsArg(w.name)})'>${t("通知")}</button>`);
       }
+      if (canCreateWorkflow()) actions.push(`<button class="button ghost" onclick="copyWorkflow('${esc(w.name)}')">${t("复制")}</button>`);
       actions.push(`<button class="button ghost" onclick="exportYaml('${esc(w.name)}')">${t("导出")}</button>`);
       if (canEdit && !s.enabled) actions.push(`<button class="button danger" onclick="deleteWorkflow('${esc(w.name)}')">${t("删除")}</button>`);
       return `<tr>
@@ -1565,6 +1566,16 @@ function selectDagTask(workflowName, taskName) {
 }
 
 function exportYaml(name) { window.location.assign(`/api/workflows/${encodeURIComponent(name)}/yaml`); }
+
+async function copyWorkflow(name) {
+  try {
+    const result = await api(`/api/workflows/${encodeURIComponent(name)}/copy`, {method: "POST", body: "{}"});
+    toast(t("已复制 {name}（{id}）", {name: result.name, id: result.id}));
+    await loadWorkflows();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
 
 function editSchedule(name) {
   const workflow = state.workflows.get(name), s = workflow.schedule;
