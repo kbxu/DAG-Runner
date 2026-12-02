@@ -347,6 +347,30 @@ def iter_managed_files(root: str | Path) -> list[tuple[Path, str]]:
     return items
 
 
+def compute_code_hash(root: str | Path) -> str:
+    """Compute a deterministic SHA-256 hash over all allowlisted code files in ``root``.
+
+    Normalizes CRLF to LF for non-binary files so Windows and Linux checkouts
+    with identical source code produce the exact same digest.
+    """
+    files = sorted(iter_managed_files(root), key=lambda item: item[1])
+    if not files:
+        return ""
+    hasher = hashlib.sha256()
+    for full, rel in files:
+        try:
+            data = full.read_bytes()
+        except OSError:
+            continue
+        if b"\x00" not in data:
+            data = data.replace(b"\r\n", b"\n")
+        hasher.update(rel.encode("utf-8"))
+        hasher.update(b"\x00")
+        hasher.update(hashlib.sha256(data).digest())
+        hasher.update(b"\n")
+    return hasher.hexdigest()
+
+
 def build_code_bundle(
     root: str | Path,
     output_path: str | Path | None = None,

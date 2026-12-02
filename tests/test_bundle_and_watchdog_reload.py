@@ -17,6 +17,7 @@ from dagrunner.package import (
     UpdateError,
     apply_code_archive,
     build_code_bundle,
+    compute_code_hash,
     inspect_update_archive,
     rollback_code_backup,
 )
@@ -431,6 +432,75 @@ class OfflineArchiveAndSatelliteStageTests(unittest.TestCase):
             )
             self.assertTrue(result["ok"])
             self.assertEqual(distributed, [("fwd-old", "0.2.0")])
+
+    def test_code_hash_ignores_runtime_files_and_crlf(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            a = Path(tmp) / "a"
+            b = Path(tmp) / "b"
+            _make_fake_repo(a, version="0.2.0")
+            _make_fake_repo(b, version="0.2.0")
+            # Different runtime config/db and CRLF line endings must produce the exact same hash
+            (b / "var" / "config.yaml").write_text("secret: totally-different\n", encoding="utf-8")
+            (b / "var" / "scheduler.db").write_bytes(b"different-db-bytes")
+            (b / "dagrunner" / "core.py").write_bytes(b"VALUE = '0.2.0'\r\n")
+            self.assertEqual(compute_code_hash(a), compute_code_hash(b))
+
+            # Modifying a managed code file changes the hash immediately (even with same __version__)
+            (b / "dagrunner" / "core.py").write_text("VALUE = 'patched'\n", encoding="utf-8")
+            self.assertNotEqual(compute_code_hash(a), compute_code_hash(b))
+
+    def test_check_satellites_detects_same_version_code_hash_mismatch(self) -> None:
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "master"
+            _make_fake_repo(root, version="0.2.0")
+            master_hash = compute_code_hash(root)
+
+            sat_same = SimpleNamespace(
+                alias="sat-same",
+                status="online",
+                url="",
+                agent_version="0.2.0",
+                branch_info="",
+                last_seen="",
+                last_error="",
+            )
+            sat_diff = SimpleNamespace(
+                alias="sat-diff",
+                status="online",
+                url="",
+                agent_version="0.2.0",
+                branch_info="",
+                last_seen="",
+                last_error="",
+            )
+
+            class _FakeDB:
+                def list_satellites(self):
+                    return [sat_same, sat_diff]
+
+            class _FakeSatMgr:
+                def check_satellite_code_hash(self, alias):
+                    if alias == "sat-same":
+                        return {"ok": True, "code_hash": master_hash, "version": "0.2.0", "live": True}
+                    return {"ok": True, "code_hash": "deadbeef" * 8, "version": "0.2.0", "live": True}
+
+            service = UpdateService(
+                config={},
+                database=_FakeDB(),
+                executions=None,
+                schedules=None,
+                satellite_manager=_FakeSatMgr(),
+                root=root,
+            )
+            checked = service.check_satellites()
+            self.assertEqual(checked["master_code_hash"], master_hash)
+            self.assertEqual(checked["mismatch_count"], 1)
+            self.assertTrue(checked["satellites"]["sat-same"]["hash_matched"])
+            self.assertEqual(checked["satellites"]["sat-same"]["state"], "up_to_date")
+            self.assertFalse(checked["satellites"]["sat-diff"]["hash_matched"])
+            self.assertEqual(checked["satellites"]["sat-diff"]["state"], "ready")
 
 
 if __name__ == "__main__":

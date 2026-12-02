@@ -58,11 +58,13 @@ from .protocol import (
     PATH_PING,
     PATH_REGISTER,
     PATH_STREAM,
+    PATH_CODE_HASH,
     PATH_UPDATE_BUNDLE,
     PATH_UPDATE_REPORT,
     PATH_UPDATE_SYNC,
     ROUTE_JOB,
     SSE_EVENT_CANCEL,
+    SSE_EVENT_CODE_HASH,
     SSE_EVENT_JOB,
     SSE_EVENT_PING,
     SSE_EVENT_UPDATE_BUNDLE,
@@ -145,6 +147,9 @@ class SatelliteManager:
         self._streams_lock = Lock()
         self._update_reports: dict[str, dict] = {}
         self._update_events: dict[str, Event] = {}
+        self._code_hash_reports: dict[str, dict] = {}
+        self._code_hash_events: dict[str, Event] = {}
+        self._approved_updates: dict[str, dict] = {}
         self._update_bundle: dict | None = None
         self._bundle_lock = Lock()
         self._package_meta: dict[str, dict] = {}
@@ -389,6 +394,17 @@ class SatelliteManager:
         config = self.database.get_satellite(alias)
         if config is None:
             raise SatelliteError(f"卫星不存在: {alias}")
+        if not config.url:
+            # Reverse satellite currently rejected on version mismatch (no active SSE stream):
+            # record manual approval so its next /register retry downloads the bundle.
+            self._approved_updates[alias] = dict(info)
+            return {
+                "ok": True,
+                "state": "restarting",
+                "version": str(info.get("version") or ""),
+                "sha": str(info.get("git_sha") or ""),
+                "message": "已人工确认更新，等待卫星拉取更新包并重启",
+            }
         client = self._forward_client(config)
         extra_headers = {
             BUNDLE_SHA256_HEADER: str(info.get("sha256") or ""),
@@ -400,6 +416,72 @@ class SatelliteManager:
             bundle_path,
             extra_headers=extra_headers,
             timeout=min(self.update_timeout, 120.0),
+        )
+
+    def check_satellite_code_hash(self, alias: str, *, timeout: float = 15.0) -> dict:
+        """Query a satellite's live allowlist code hash and persist it into branch_info."""
+        config = self.database.get_satellite(alias)
+        if config is None:
+            raise SatelliteError(f"卫星不存在: {alias}")
+        stream = self._get_stream(alias)
+        if stream is not None:
+            self._code_hash_reports.pop(alias, None)
+            event = Event()
+            self._code_hash_events[alias] = event
+            stream.queue.put(sse_event(SSE_EVENT_CODE_HASH, {"ts": int(time.time())}))
+            if not event.wait(timeout):
+                raise SatelliteError("检查卫星代码哈希超时")
+            report = self._code_hash_reports.get(alias) or {}
+            code_hash = str(report.get("code_hash") or "").strip()
+            version = str(report.get("version") or config.agent_version or "").strip()
+            self._save_satellite_code_hash(config, code_hash, version)
+            return {"ok": True, "code_hash": code_hash, "version": version, "live": True}
+
+        if config.url:
+            client = self._forward_client(config)
+            payload = client.request("GET", PATH_HEALTH, auth=False, timeout=timeout)
+            code_hash = str(payload.get("code_hash") or "").strip()
+            version = str(payload.get("version") or config.agent_version or "").strip()
+            self._save_satellite_code_hash(config, code_hash, version)
+            return {"ok": True, "code_hash": code_hash, "version": version, "live": True}
+
+        # Reverse satellite not currently streaming (e.g. waiting in version_mismatch):
+        # return the last reported code_hash from its /register attempt.
+        try:
+            meta = json.loads(config.branch_info) if config.branch_info else {}
+        except (TypeError, ValueError):
+            meta = {}
+        code_hash = str((meta if isinstance(meta, dict) else {}).get("code_hash") or "").strip()
+        return {
+            "ok": bool(code_hash or config.agent_version),
+            "code_hash": code_hash,
+            "version": str(config.agent_version or ""),
+            "live": False,
+        }
+
+    def report_code_hash(self, alias: str, payload: dict) -> dict:
+        self._code_hash_reports[alias] = dict(payload)
+        event = self._code_hash_events.get(alias)
+        if event is not None:
+            event.set()
+        return {"ok": True}
+
+    def _save_satellite_code_hash(
+        self, config: SatelliteConfig, code_hash: str, version: str = ""
+    ) -> None:
+        try:
+            meta = json.loads(config.branch_info) if config.branch_info else {}
+        except (TypeError, ValueError):
+            meta = {}
+        if not isinstance(meta, dict):
+            meta = {}
+        if code_hash:
+            meta["code_hash"] = code_hash
+        self.database.set_satellite_status(
+            config.alias,
+            config.status,
+            agent_version=version or config.agent_version or "",
+            branch_info=json.dumps(meta, ensure_ascii=False),
         )
 
     def report_update(self, alias: str, payload: dict) -> dict:
@@ -818,8 +900,21 @@ def create_satellite_master_app(manager: SatelliteManager) -> Flask:
         if config is None:
             return jsonify({"ok": False, "error": "unknown satellite"}), 403
         agent_version = str(payload.get("agent_version", "") or "")
+        branch_payload = dict(payload.get("branch") or {}) if isinstance(payload.get("branch"), dict) else {}
+        if payload.get("code_hash"):
+            branch_payload["code_hash"] = str(payload.get("code_hash") or "").strip()
         if agent_version != manager.agent_version:
-            manager.reject_version(alias, agent_version)
+            manager.database.set_satellite_status(
+                alias,
+                "offline",
+                last_seen=local_now(),
+                last_error=manager.version_mismatch_message(agent_version),
+                platform=str(payload.get("platform", "") or ""),
+                hostname=str(payload.get("hostname", "") or ""),
+                agent_version=agent_version,
+                branch_info=json.dumps(branch_payload, ensure_ascii=False),
+            )
+            approved = alias in manager._approved_updates
             return jsonify(
                 {
                     "ok": False,
@@ -829,8 +924,10 @@ def create_satellite_master_app(manager: SatelliteManager) -> Flask:
                     "agent_version": agent_version,
                     "branch": getattr(manager, "branch_config", {"remote": "origin", "name": "main"}),
                     "bundle_available": True,
+                    "update_approved": approved,
                 }
             ), 409
+        manager._approved_updates.pop(alias, None)
         manager.database.set_satellite_status(
             alias,
             "online",
@@ -838,7 +935,7 @@ def create_satellite_master_app(manager: SatelliteManager) -> Flask:
             platform=str(payload.get("platform", "")),
             hostname=str(payload.get("hostname", "")),
             agent_version=str(payload.get("agent_version", "")),
-            branch_info=json.dumps(payload.get("branch") or {}, ensure_ascii=False),
+            branch_info=json.dumps(branch_payload, ensure_ascii=False),
         )
         manager.session_store.revoke_alias(alias)
         return jsonify(
@@ -944,6 +1041,13 @@ def create_satellite_master_app(manager: SatelliteManager) -> Flask:
         alias = request.headers.get(ALIAS_HEADER, "")
         payload = request.get_json(silent=True) or {}
         return jsonify(manager.report_update(alias, payload))
+
+    @app.post(PATH_CODE_HASH)
+    @require_auth
+    def code_hash_report():
+        alias = request.headers.get(ALIAS_HEADER, "")
+        payload = request.get_json(silent=True) or {}
+        return jsonify(manager.report_code_hash(alias, payload))
 
     @app.get(PATH_UPDATE_BUNDLE)
     @require_auth

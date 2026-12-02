@@ -60,12 +60,14 @@ from .protocol import (
     PATH_PING,
     PATH_REGISTER,
     PATH_STREAM,
+    PATH_CODE_HASH,
     PATH_UPDATE_BUNDLE,
     PATH_UPDATE_REPORT,
     PATH_UPDATE_SYNC,
     ROUTE_JOB,
     ROUTE_JOB_CANCEL,
     SSE_EVENT_CANCEL,
+    SSE_EVENT_CODE_HASH,
     SSE_EVENT_JOB,
     SSE_EVENT_UPDATE_BUNDLE,
     SSE_EVENT_UPDATE_SYNC,
@@ -267,6 +269,31 @@ class SatelliteAgent:
             target=run, daemon=True, name="satellite-update-bundle"
         ).start()
 
+    def _code_hash(self) -> str:
+        from ..package import compute_code_hash
+
+        try:
+            return compute_code_hash(Path.cwd().resolve())
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _handle_code_hash(self, _data: str) -> None:
+        def run() -> None:
+            payload = {
+                "ok": True,
+                "version": AGENT_VERSION,
+                "code_hash": self._code_hash(),
+            }
+            try:
+                client = self._master_client()
+                client.request("POST", PATH_CODE_HASH, json_body=payload)
+            except Exception:  # noqa: BLE001
+                pass
+
+        threading.Thread(
+            target=run, daemon=True, name="satellite-code-hash"
+        ).start()
+
     def _try_auto_update_on_mismatch(
         self,
         server_version: str = "",
@@ -436,6 +463,7 @@ class SatelliteAgent:
                     server_version = ""
                     branch_cfg: dict | None = None
                     bundle_available = False
+                    update_approved = False
                     if exc.payload:
                         try:
                             body = json.loads(exc.payload)
@@ -444,18 +472,20 @@ class SatelliteAgent:
                                 if isinstance(body.get("branch"), dict):
                                     branch_cfg = body["branch"]
                                 bundle_available = bool(body.get("bundle_available"))
+                                update_approved = bool(body.get("update_approved"))
                         except ValueError:
                             pass
-                    if self._try_auto_update_on_mismatch(
+                    if update_approved and self._try_auto_update_on_mismatch(
                         server_version, branch_cfg, bundle_available=bundle_available
                     ):
                         return
                     print(
-                        f"satellite reverse channel stopped "
-                        f"({self.config.master_url}): {exc}",
+                        f"satellite version mismatch ({self.config.master_url}): "
+                        f"waiting for manual update confirmation from master",
                         file=sys.stderr,
                     )
-                    return
+                    self._stop.wait(10)
+                    continue
                 print(
                     f"satellite reverse channel unavailable "
                     f"({self.config.master_url}): {exc}",
@@ -470,7 +500,11 @@ class SatelliteAgent:
     def _branch_info(self) -> dict:
         from ..package import git_branch_capability
 
-        return git_branch_capability(Path.cwd().resolve())
+        info = git_branch_capability(Path.cwd().resolve())
+        code_hash = self._code_hash()
+        if code_hash:
+            info["code_hash"] = code_hash
+        return info
 
     def _connect_reverse(self) -> None:
         client = self._master_client()
@@ -478,6 +512,7 @@ class SatelliteAgent:
             json_body={
                 "alias": self.config.alias,
                 "agent_version": AGENT_VERSION,
+                "code_hash": self._code_hash(),
                 "platform": "windows" if os.name == "nt" else "linux",
                 "hostname": socket.gethostname(),
                 "listener_addr": f"{self.config.listen_host}:{self.config.listen_port}",
@@ -504,6 +539,8 @@ class SatelliteAgent:
                     self._handle_update_sync(data)
                 elif event == SSE_EVENT_UPDATE_BUNDLE:
                     self._handle_update_bundle(data)
+                elif event == SSE_EVENT_CODE_HASH:
+                    self._handle_code_hash(data)
         finally:
             stop_heartbeat.set()
             try:
@@ -806,6 +843,7 @@ def create_satellite_agent_app(agent: SatelliteAgent) -> Flask:
                 "service": "dagrunner-satellite-agent",
                 "alias": agent.config.alias,
                 "version": AGENT_VERSION,
+                "code_hash": agent._code_hash(),
                 "platform": "windows" if os.name == "nt" else "linux",
                 "hostname": socket.gethostname(),
                 "mode": agent.config.mode,
@@ -832,13 +870,6 @@ def create_satellite_agent_app(agent: SatelliteAgent) -> Flask:
         payload = request.get_json(silent=True) or {}
         agent_version = str(payload.get("agent_version", "") or "")
         if agent_version != AGENT_VERSION:
-            if is_newer(agent_version, AGENT_VERSION):
-                threading.Thread(
-                    target=agent._try_auto_update_on_mismatch,
-                    args=(agent_version,),
-                    daemon=True,
-                    name="satellite-auto-update",
-                ).start()
             return jsonify(
                 {
                     "ok": False,

@@ -983,6 +983,14 @@ def create_app(
         except UpdateError as exc:
             raise ServiceError(str(exc)) from exc
 
+    @app.post("/api/update/check-satellites")
+    def update_check_satellites():
+        _require_admin()
+        try:
+            return jsonify(update_service.check_satellites())
+        except UpdateError as exc:
+            raise ServiceError(str(exc)) from exc
+
     @app.post("/api/update")
     def update_apply():
         _require_admin()

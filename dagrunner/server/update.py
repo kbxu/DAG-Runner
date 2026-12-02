@@ -30,6 +30,7 @@ from ..version import is_newer
 from ..package import (
     UpdateError,
     build_code_bundle,
+    compute_code_hash,
     git_branch_capability,
     git_branch_status,
     git_branch_sync,
@@ -67,6 +68,8 @@ class UpdateService:
         self.verify_port = int(verify_port or 0)
         self._lock = threading.RLock()
         self._last_remote_sha = ""
+        self._master_code_hash = ""
+        self._checked_satellite_hashes: dict[str, dict] = {}
         self._uploaded_archives: dict[str, dict] = {}
         self._state = read_state(self.root)
         if not isinstance(self._state, dict):
@@ -90,16 +93,20 @@ class UpdateService:
         name = str(section.get("name", "main")).strip() or "main"
         return remote, name
 
-    def _is_forward_version_mismatch(self, config) -> bool:
-        """Whether a forward-reachable satellite is offline solely because its version lags master."""
-        url = str(getattr(config, "url", "") or "").strip()
-        agent_ver = str(getattr(config, "agent_version", "") or "").strip()
-        if not url or config.status == "online" or not agent_ver:
+    def _is_version_mismatch_updateable(self, config) -> bool:
+        """Whether a satellite is offline solely due to version mismatch and can receive a manual update."""
+        if config.status == "online":
             return False
-        return is_newer(__version__, agent_ver)
+        agent_ver = str(getattr(config, "agent_version", "") or "").strip()
+        if not agent_ver or agent_ver == __version__:
+            return False
+        url = str(getattr(config, "url", "") or "").strip()
+        last_err = str(getattr(config, "last_error", "") or "")
+        return bool(url or "版本不一致" in last_err)
 
     def _live_satellites(self, remote_sha: str = "") -> dict[str, dict]:
         effective_remote = str(remote_sha or self._last_remote_sha or "").strip()
+        master_hash = self._master_code_hash
         saved_sats = self._state.get("satellites") or {}
         satellites: dict[str, dict] = {
             alias: dict(info)
@@ -110,7 +117,7 @@ class UpdateService:
         for config in self.database.list_satellites():
             prev = dict(satellites.get(config.alias) or {})
             is_online = config.status == "online"
-            forward_mismatch = self._is_forward_version_mismatch(config)
+            mismatch_updateable = self._is_version_mismatch_updateable(config)
             try:
                 branch_meta = json.loads(config.branch_info) if config.branch_info else {}
             except (TypeError, ValueError):
@@ -120,19 +127,28 @@ class UpdateService:
             reported_sha = str(branch_meta.get("local_sha") or "").strip()
             target_sha = str(prev.get("sha") or "").strip()
             sat_sha = reported_sha or target_sha
+            checked = self._checked_satellite_hashes.get(config.alias)
+            sat_code_hash = str(
+                (checked or {}).get("code_hash")
+                or branch_meta.get("code_hash")
+                or ""
+            ).strip()
             # 卫星完成重启并带着目标提交重新注册上线后，结束「重启中」状态并持久化。
             if is_online and prev.get("state") in ("updating", "restarting"):
                 sha_matched = bool(reported_sha and target_sha and reported_sha == target_sha)
+                hash_matched = bool(sat_code_hash and master_hash and sat_code_hash == master_hash)
                 reconnected_after = bool(
                     not target_sha
                     and config.last_seen
                     and prev.get("updated")
                     and str(config.last_seen) > str(prev.get("updated"))
                 )
-                if sha_matched or reconnected_after:
+                if sha_matched or hash_matched or reconnected_after:
                     prev["state"] = "done"
                     prev["message"] = (
-                        f"已更新到 {reported_sha[:8]}" if reported_sha else "已完成重启"
+                        f"已更新到 {reported_sha[:8]}"
+                        if reported_sha
+                        else (f"代码已同步 ({sat_code_hash[:8]})" if sat_code_hash else "已完成重启")
                     )
                     prev["updated"] = _now()
                     if isinstance(self._state.get("satellites"), dict) and config.alias in self._state["satellites"]:
@@ -148,8 +164,30 @@ class UpdateService:
             if is_online and prev.get("state") == "skipped" and not prev.get("online"):
                 prev["state"] = ""
                 prev["message"] = ""
-            # 检查到远端最新提交后，按卫星当前 HEAD 提交对比是否需要更新，避免残留旧的「本地已是最新」。
-            if (
+
+            # 若用户手动执行了「检查卫星一致性」，以白名单代码哈希对比结果为准。
+            if checked is not None and prev.get("state") not in ("updating", "restarting"):
+                if checked.get("error"):
+                    prev["state"] = "failed"
+                    prev["message"] = f"一致性检查失败：{checked['error']}"
+                elif checked.get("matched") is True:
+                    prev["state"] = "up_to_date"
+                    prev["message"] = (
+                        f"白名单代码一致 ({sat_code_hash[:8]})"
+                        if sat_code_hash
+                        else f"版本一致 (v{config.agent_version or __version__})"
+                    )
+                elif checked.get("matched") is False:
+                    prev["state"] = "ready"
+                    if sat_code_hash and master_hash:
+                        prev["message"] = (
+                            f"代码哈希不一致（卫星 {sat_code_hash[:8]} ≠ 主控 {master_hash[:8]}），需确认覆盖更新"
+                        )
+                    else:
+                        prev["message"] = (
+                            f"版本不一致（卫星 v{config.agent_version or '未知'} ≠ 主控 v{__version__}），需确认覆盖更新"
+                        )
+            elif (
                 is_online
                 and effective_remote
                 and prev.get("state") not in ("updating", "restarting")
@@ -174,14 +212,17 @@ class UpdateService:
                 prev["state"] = "ready"
                 prev["message"] = f"当前 v{config.agent_version}，主控 v{__version__}，可同步更新"
             elif (
-                forward_mismatch
+                mismatch_updateable
                 and prev.get("state") not in ("updating", "restarting")
             ):
                 prev["state"] = "ready"
-                prev["message"] = f"版本落后 (v{config.agent_version} → v{__version__})，可勾选推送更新包"
+                prev["message"] = f"版本不一致 (v{config.agent_version} ≠ v{__version__})，等待人工确认更新"
             prev["online"] = is_online
-            prev["updateable"] = is_online or forward_mismatch
-            prev["version_mismatch"] = forward_mismatch
+            prev["updateable"] = is_online or mismatch_updateable
+            prev["version_mismatch"] = mismatch_updateable
+            prev["code_hash"] = sat_code_hash
+            prev["hash_checked"] = checked is not None
+            prev["hash_matched"] = checked.get("matched") if checked is not None else None
             if config.agent_version:
                 prev["current_version"] = config.agent_version
             else:
@@ -211,6 +252,7 @@ class UpdateService:
                 "active": self.active,
                 "state": self._state.get("state", "idle"),
                 "current_version": __version__,
+                "master_code_hash": self._master_code_hash or compute_code_hash(self.root),
                 "message": self._state.get("message", ""),
                 "started": self._state.get("started", ""),
                 "updated": self._state.get("updated", ""),
@@ -260,6 +302,78 @@ class UpdateService:
                 "target": target,
                 "branch": info,
                 "satellites": self._live_satellites(remote_sha),
+            }
+
+    def check_satellites(self) -> dict:
+        """Compute master's allowlist code hash and compare it against each satellite."""
+        with self._lock:
+            master_hash = compute_code_hash(self.root)
+            self._master_code_hash = master_hash
+            checked_map: dict[str, dict] = {}
+            for config in self.database.list_satellites():
+                is_online = config.status == "online"
+                mismatch_updateable = self._is_version_mismatch_updateable(config)
+                if not is_online and not mismatch_updateable:
+                    continue
+                if self.satellite_manager is not None and hasattr(
+                    self.satellite_manager, "check_satellite_code_hash"
+                ):
+                    try:
+                        reply = self.satellite_manager.check_satellite_code_hash(config.alias)
+                        sat_hash = str(reply.get("code_hash") or "").strip()
+                        sat_ver = str(reply.get("version") or config.agent_version or "").strip()
+                        if sat_hash and master_hash:
+                            matched: bool | None = sat_hash == master_hash
+                        elif sat_ver:
+                            matched = sat_ver == __version__
+                        else:
+                            matched = None
+                        checked_map[config.alias] = {
+                            "code_hash": sat_hash,
+                            "version": sat_ver,
+                            "matched": matched,
+                            "live": bool(reply.get("live", False)),
+                            "error": "",
+                        }
+                    except Exception as exc:  # noqa: BLE001
+                        checked_map[config.alias] = {
+                            "code_hash": "",
+                            "version": str(config.agent_version or ""),
+                            "matched": None,
+                            "live": False,
+                            "error": str(exc)[:200],
+                        }
+                else:
+                    try:
+                        meta = json.loads(config.branch_info) if config.branch_info else {}
+                    except (TypeError, ValueError):
+                        meta = {}
+                    sat_hash = str((meta if isinstance(meta, dict) else {}).get("code_hash") or "").strip()
+                    sat_ver = str(config.agent_version or "").strip()
+                    if sat_hash and master_hash:
+                        matched = sat_hash == master_hash
+                    elif sat_ver:
+                        matched = sat_ver == __version__
+                    else:
+                        matched = None
+                    checked_map[config.alias] = {
+                        "code_hash": sat_hash,
+                        "version": sat_ver,
+                        "matched": matched,
+                        "live": False,
+                        "error": "",
+                    }
+            self._checked_satellite_hashes = checked_map
+            satellites = self._live_satellites()
+            mismatch_count = sum(
+                1 for info in satellites.values() if info.get("hash_matched") is False
+            )
+            return {
+                "ok": True,
+                "master_code_hash": master_hash,
+                "master_version": __version__,
+                "mismatch_count": mismatch_count,
+                "satellites": satellites,
             }
 
     # -- preflight ---------------------------------------------------------
@@ -629,12 +743,12 @@ class UpdateService:
                     "message": "未勾选，跳过",
                 }
                 continue
-            can_update = config.status == "online" or self._is_forward_version_mismatch(config)
+            can_update = config.status == "online" or self._is_version_mismatch_updateable(config)
             if not can_update:
                 results[config.alias] = {
                     **base,
                     "state": "skipped",
-                    "message": "离线，上线后若版本不一致将自动更新",
+                    "message": "离线，暂无法推送更新",
                 }
                 continue
             if self.satellite_manager is None:

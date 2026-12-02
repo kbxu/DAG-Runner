@@ -2,6 +2,7 @@
 let updateStatus = { current_version: "", state: "idle", satellites: {} };
 let updateBranch = null;
 let updateChecking = false;
+let updateCheckingSatellites = false;
 let updateApplying = false;
 let updateUploading = false;
 let updateUploadedArchive = null;
@@ -52,9 +53,10 @@ function masterCanUpdate() {
 function syncDefaultUpdateTargets(status) {
   const satellites = knownSatellites(status);
   if (!updateTargetSatellitesInit) {
+    // Only pre-check satellites that are already known to have a hash/version mismatch.
     updateTargetSatellites = new Set(
       Object.entries(satellites)
-        .filter(([, info]) => satelliteSelectable(info))
+        .filter(([, info]) => satelliteSelectable(info) && (info.hash_matched === false || info.version_mismatch))
         .map(([alias]) => alias)
     );
     updateTargetSatellitesInit = true;
@@ -151,21 +153,29 @@ function updateSatelliteRows(satellites, busy) {
   }
   return entries.map(([alias, info]) => {
     const version = info.current_version || "—";
+    const satHash = info.code_hash || "";
     const satSha = info.sha || info.branch?.local_sha || "";
-    const satShaHtml = satSha
-      ? `<span class="mono update-commit-pill" title="${esc(satSha)}">${esc(satSha.slice(0, 8))}</span>`
-      : "";
+    const satHashHtml = satHash
+      ? `<span class="mono update-commit-pill" title="${esc(t("白名单代码哈希") + ": " + satHash)}">#${esc(satHash.slice(0, 8))}</span>`
+      : (satSha ? `<span class="mono update-commit-pill" title="${esc(satSha)}">${esc(satSha.slice(0, 8))}</span>` : "");
     const isMismatch = !info.online && Boolean(info.updateable);
-    const online = info.online ? t("在线") : (isMismatch ? t("版本落后") : t("离线"));
+    const online = info.online ? t("在线") : (isMismatch ? t("版本不一致") : t("离线"));
     const statusCls = info.online ? "online" : (isMismatch ? "error" : "offline");
     const stateName = info.state || "";
     const message = info.message ? `<div class="update-satellite-message">${esc(info.message)}</div>` : "";
-    const branchPill = (info.online || isMismatch)
-      ? `<span class="update-sat-cap ok" title="${esc(t("由主控统一打包分发更新，无需卫星端配置 Git"))}">${esc(isMismatch ? t("可推送更新") : t("支持包分发"))}</span>`
-      : "";
+    let capBadge = "";
+    if (info.hash_checked) {
+      if (info.hash_matched === true) {
+        capBadge = `<span class="update-sat-cap ok">${esc(t("代码一致"))}</span>`;
+      } else if (info.hash_matched === false) {
+        capBadge = `<span class="update-sat-cap no">${esc(t("代码不一致"))}</span>`;
+      }
+    } else if (info.online || isMismatch) {
+      capBadge = `<span class="update-sat-cap ok" title="${esc(t("由主控统一打包分发更新，无需卫星端配置 Git"))}">${esc(isMismatch ? t("待确认更新") : t("支持包分发"))}</span>`;
+    }
     const canSelect = satelliteSelectable(info);
     const checked = canSelect && updateTargetSatellites.has(alias);
-    const checkbox = `<label class="update-target-check${canSelect ? "" : " is-disabled"}" title="${canSelect ? esc(t("勾选后由主控打包分发并更新该卫星")) : esc(t("离线节点上线后若版本不一致将自动更新"))}">
+    const checkbox = `<label class="update-target-check${canSelect ? "" : " is-disabled"}" title="${canSelect ? esc(t("勾选后需点击确认按钮，由主控打包覆盖该卫星")) : esc(t("离线节点暂无法检查或推送"))}">
       <input type="checkbox"${checked ? " checked" : ""}${!canSelect || busy ? " disabled" : ""} onchange="toggleUpdateSatellite(${jsArg(alias)}, this.checked)">
       <span class="satellite-row-alias">${esc(alias)}</span>
     </label>`;
@@ -174,10 +184,10 @@ function updateSatelliteRows(satellites, busy) {
         ${checkbox}
         <span class="satellite-status ${statusCls}">${esc(online)}</span>
         <span class="mono update-sat-ver">v${esc(version)}</span>
-        ${satShaHtml}
+        ${satHashHtml}
       </div>
       <div class="update-sat-meta">
-        ${branchPill}
+        ${capBadge}
         ${stateName ? updateStateBadge(stateName) : ""}
       </div>
       ${message}
@@ -333,6 +343,10 @@ function updatePanelMarkup() {
   const wdBadge = wdOnline
     ? ""
     : `<span class="update-sat-cap no" title="${esc(t("未检测到主控看门狗；可取消勾选主控，仅更新卫星"))}">${esc(t("未启看门狗"))}</span>`;
+  const masterHash = data.master_code_hash || "";
+  const masterHashHtml = masterHash
+    ? `<span class="mono update-commit-pill" title="${esc(t("主控白名单代码哈希") + ": " + masterHash)}">#${esc(masterHash.slice(0, 8))}</span>`
+    : "";
   const masterSha = updateBranch?.local_sha || data.branch?.local_sha || "";
   const masterShaHtml = masterSha
     ? `<span class="mono update-commit-pill" title="${esc(masterSha)}">${esc(masterSha.slice(0, 8))}</span>`
@@ -353,6 +367,7 @@ function updatePanelMarkup() {
         </label>
         <div class="update-hero-ver-row">
           <b class="mono update-hero-ver">v${esc(current)}</b>
+          ${masterHashHtml}
           ${masterShaHtml}
           ${updateStateBadge(data.state)}
         </div>
@@ -377,8 +392,8 @@ function updatePanelMarkup() {
 
     <div class="update-sat-section">
       <div class="update-sat-head">
-        <span>${esc(t("卫星节点（勾选需要更新的节点）"))}</span>
-        <span class="tf-count-badge">${satCount}</span>
+        <span>${esc(t("卫星节点（与主控白名单代码保持一致）"))} <span class="tf-count-badge">${satCount}</span></span>
+        <button class="button ghost small" type="button" onclick="checkSatellitesConsistency()"${busy || updateCheckingSatellites || !satCount ? " disabled" : ""}>${updateCheckingSatellites ? esc(t("检查中…")) : esc(t("检查卫星一致性"))}</button>
       </div>
       <div class="update-satellites">${updateSatelliteRows(satellites, busy)}</div>
     </div>
@@ -421,6 +436,37 @@ function openUpdateSettings() {
 
 function closeUpdateModal() {
   closeModal();
+}
+
+async function checkSatellitesConsistency() {
+  updateCheckingSatellites = true;
+  if (updateModalVisible()) renderUpdateModal();
+  try {
+    const data = await api("/api/update/check-satellites", {
+      method: "POST",
+      body: "{}",
+    });
+    updateStatus = {
+      ...updateStatus,
+      master_code_hash: data.master_code_hash || updateStatus.master_code_hash || "",
+      satellites: data.satellites || updateStatus.satellites || {},
+    };
+    const mismatched = Object.entries(data.satellites || {})
+      .filter(([, info]) => satelliteSelectable(info) && info.hash_matched === false)
+      .map(([alias]) => alias);
+    updateTargetSatellites = new Set(mismatched);
+    updateTargetSatellitesInit = true;
+    if (mismatched.length > 0) {
+      toast(t("发现 {count} 台卫星与主控代码不一致，已勾选，请确认后点击「立即更新」", { count: mismatched.length }));
+    } else {
+      toast(t("已检查：在线卫星与主控白名单代码一致"));
+    }
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    updateCheckingSatellites = false;
+    if (updateModalVisible()) renderUpdateModal();
+  }
 }
 
 async function checkBranchUpdate(manual = false) {

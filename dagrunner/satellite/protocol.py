@@ -46,6 +46,7 @@ PATH_JOB_CANCEL = f"{SATELLITE_API_PREFIX}/jobs/{{job_id}}/cancel"
 PATH_UPDATE_SYNC = f"{SATELLITE_API_PREFIX}/update/sync"
 PATH_UPDATE_BUNDLE = f"{SATELLITE_API_PREFIX}/update/bundle"
 PATH_UPDATE_REPORT = f"{SATELLITE_API_PREFIX}/update/report"
+PATH_CODE_HASH = f"{SATELLITE_API_PREFIX}/update/code-hash"
 ROUTE_JOB = f"{SATELLITE_API_PREFIX}/jobs/<job_id>"
 ROUTE_JOB_CANCEL = f"{SATELLITE_API_PREFIX}/jobs/<job_id>/cancel"
 
@@ -69,6 +70,7 @@ SSE_EVENT_CANCEL = "cancel"
 SSE_EVENT_PING = "ping"
 SSE_EVENT_UPDATE_SYNC = "update_sync"
 SSE_EVENT_UPDATE_BUNDLE = "update_bundle"
+SSE_EVENT_CODE_HASH = "code_hash"
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_.-]+$")
 
