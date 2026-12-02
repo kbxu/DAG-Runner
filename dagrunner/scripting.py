@@ -391,6 +391,7 @@ def terminate_process(process: subprocess.Popen) -> None:
                     ["taskkill", "/PID", str(process.pid), "/T", "/F"],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
                     check=False,
                 )
             except OSError:

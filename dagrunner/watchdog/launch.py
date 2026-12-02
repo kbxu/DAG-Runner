@@ -260,6 +260,9 @@ def verify_process(
 
 def _run_quiet(command: list[str], timeout: float = 10.0) -> int:
     try:
+        kwargs: dict = {}
+        if os.name == "nt":
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
         result = subprocess.run(
             command,
             stdin=subprocess.DEVNULL,
@@ -267,6 +270,7 @@ def _run_quiet(command: list[str], timeout: float = 10.0) -> int:
             stderr=subprocess.DEVNULL,
             timeout=timeout,
             check=False,
+            **kwargs,
         )
         return int(result.returncode)
     except (OSError, subprocess.SubprocessError):

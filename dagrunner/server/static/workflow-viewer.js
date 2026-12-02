@@ -183,6 +183,14 @@ function renderViewerSetupHtml(view) {
   </details>`;
 }
 
+function renderViewerLogMetaHtml(entry) {
+  if (!entry || typeof entry.total !== 'number') return '';
+  if (entry.truncated) {
+    return `<span class="rv-log-meta">预览前 ${entry.shown} / 共 ${entry.total} 行</span><span class="rv-log-trunc-hint">未展示完整/最新日志，完整日志请下载</span>`;
+  }
+  return `<span class="rv-log-meta">共 ${entry.total} 行</span>`;
+}
+
 function renderViewerLogBodyHtml(entry) {
   if (!entry) {
     return '<div class="rv-log-empty">点击展开预览前 300 行，或点击右侧「全屏」查看完整日志</div>';
@@ -203,10 +211,7 @@ function renderViewerLogBodyHtml(entry) {
   }
   let numbers = '1';
   for (let i = 2; i <= lineCount; i += 1) numbers += `\n${i}`;
-  const truncatedBar = entry.truncated
-    ? `<div class="rv-log-truncated">网页仅展示前 ${entry.shown} 行（共 ${entry.total} 行），未展示完整/最新日志，完整日志请下载</div>`
-    : '';
-  return `<div class="rv-log-scroll"><div class="rv-log-gutter" aria-hidden="true">${numbers}</div><pre class="rv-log-pre">${esc(normalized)}</pre></div>${truncatedBar}`;
+  return `<div class="rv-log-scroll"><div class="rv-log-gutter" aria-hidden="true">${numbers}</div><pre class="rv-log-pre">${esc(normalized)}</pre></div>`;
 }
 
 function captureViewerLogScroll(view, taskName) {
@@ -251,9 +256,7 @@ function renderViewerTaskCardHtml(view, row, graphTask, names) {
   let logSectionHtml = '';
   if (showLogBox) {
     const logBodyHtml = renderViewerLogBodyHtml(cachedLog);
-    const logMeta = cachedLog && typeof cachedLog.total === 'number'
-      ? `<span class="rv-log-meta">${cachedLog.truncated ? `预览前 ${cachedLog.shown} / 共 ${cachedLog.total} 行` : `共 ${cachedLog.total} 行`}</span>`
-      : '';
+    const logMeta = renderViewerLogMetaHtml(cachedLog);
     logSectionHtml = `<details class="rv-log-box" data-log-task="${esc(name)}"${logOpen ? ' open' : ''}>
         <summary class="rv-log-head">
           <span class="rv-log-title"><span class="tf-head-caret">▶</span>运行日志${logMeta}</span>
@@ -401,10 +404,7 @@ function updateViewerTaskLogDom(view, taskName) {
   captureViewerLogScroll(view, taskName);
   const metaHost = box.querySelector('.rv-log-title');
   if (metaHost) {
-    const meta = typeof entry.total === 'number'
-      ? `<span class="rv-log-meta">${entry.truncated ? `预览前 ${entry.shown} / 共 ${entry.total} 行` : `共 ${entry.total} 行`}</span>`
-      : '';
-    metaHost.innerHTML = `<span class="tf-head-caret">▶</span>运行日志${meta}`;
+    metaHost.innerHTML = `<span class="tf-head-caret">▶</span>运行日志${renderViewerLogMetaHtml(entry)}`;
   }
   const body = box.querySelector('.rv-log-body');
   if (!body) return;

@@ -218,6 +218,7 @@ tbody tr:hover { background: #fbfcfc; }
 .config-errors { margin: 14px 20px; padding: 10px 12px; color: #912018; border: 1px solid #fecdca; border-radius: 7px; background: #fffbfa; white-space: pre-wrap; }
 .hidden { display: none !important; }
 .modal { position: fixed; z-index: 20; inset: 0; display: grid; place-items: center; padding: 20px; background: #0f2437a8; backdrop-filter: blur(2px); }
+.modal.modal-fullscreen { padding: 0; }
 .modal-card { width: min(1040px, 96vw); max-height: 88vh; overflow: hidden; border-radius: 12px; background: white; box-shadow: 0 20px 60px #0005; }
 .modal-card.compact-modal-card { width: min(620px, 94vw); }
 .modal-card.account-modal-card { width: min(1080px, 94vw); }
@@ -228,6 +229,9 @@ tbody tr:hover { background: #fbfcfc; }
 .insert-task-card { width: min(560px, 94vw); max-width: 560px; padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
 .insert-task-card .modal-head { margin-bottom: 0; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
 .insert-task-card .modal-head h3 { margin: 0; font-size: 15px; }
+.it-type-section { display: flex; flex-direction: column; gap: 7px; }
+.it-type-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.it-type-hint { padding: 6px 9px; border-radius: 7px; background: var(--surface-soft); border: 1px solid var(--line); color: var(--muted); font-size: 11.5px; line-height: 1.4; }
 .it-body { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 14px; align-items: start; }
 .it-col-list, .it-col-pos { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .it-col-head { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: var(--ink); }
@@ -251,6 +255,7 @@ tbody tr:hover { background: #fbfcfc; }
 .it-preview-note { padding: 7px 9px; border-radius: 7px; background: var(--surface-soft); border: 1px dashed var(--line); color: var(--muted); font-size: 11.5px; line-height: 1.4; }
 .it-footer { display: flex; justify-content: flex-end; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 @media (max-width: 560px) {
+  .it-type-options { grid-template-columns: 1fr; }
   .it-body { grid-template-columns: 1fr; }
   .it-task-list { height: 170px; }
 }
@@ -264,7 +269,7 @@ tbody tr:hover { background: #fbfcfc; }
 .icon-button { border: 0; color: #667085; background: transparent; cursor: pointer; font-size: 25px; }
 #modalMaximize { display: none; }
 .workflow-editor-card #modalMaximize { display: block; }
-.modal-card.maximized { height: calc(100vh - 40px); max-height: calc(100vh - 40px); display: flex; flex-direction: column; }
+.modal-card.maximized { width: 100vw; max-width: 100vw; height: 100vh; height: 100dvh; max-height: 100vh; max-height: 100dvh; border-radius: 0; display: flex; flex-direction: column; }
 .modal-card.maximized .modal-head { flex: 0 0 auto; }
 .modal-card.maximized .modal-body { flex: 1 1 auto; min-height: 0; max-height: none; display: flex; flex-direction: column; }
 .modal-card.maximized .modal-body > .workflow-editor-layout { flex: 1 1 auto; min-height: 0; grid-template-rows: minmax(0, 1fr); overflow: hidden; }
@@ -385,8 +390,8 @@ pre { overflow: auto; min-height: 220px; margin: 0; padding: 15px; color: #dbeaf
 .dag-edge-cycle { stroke: #d92d20; stroke-dasharray: 5 3; stroke-width: 2.2; }
 #dagArrow path { fill: #71869a; }
 .dag-node { cursor: pointer; }
-.dag-node rect { stroke-width: 1.7; filter: drop-shadow(0 2px 2px #17324d12); transition: filter .15s, stroke-width .15s; }
-.dag-node:hover rect { stroke-width: 2.5; filter: drop-shadow(0 4px 5px #17324d25); }
+.dag-node rect { stroke-width: 1.7; transition: stroke-width .15s; }
+.dag-node:hover rect { stroke-width: 2.5; }
 .dag-condition rect { stroke-dasharray: 5 2; }
 .dag-node-issue-badge circle { fill: #f59e0b; stroke: #fff; stroke-width: 1.5; }
 .dag-node-issue-badge text { fill: #fff; font: 800 10px Inter, "Segoe UI", sans-serif; }
@@ -485,8 +490,9 @@ details.tf-task.rv-task > summary { grid-template-columns: max-content 12px minm
 .rv-log-head::-webkit-details-marker { display: none; }
 details.rv-log-box[open] > .rv-log-head { border-bottom: 1px solid #e4e7ec; }
 details.rv-log-box[open] > .rv-log-head .tf-head-caret { transform: rotate(90deg); }
-.rv-log-title { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 700; color: #344054; }
+.rv-log-title { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; min-width: 0; font-size: 11px; font-weight: 700; color: #344054; }
 .rv-log-meta { font-weight: 500; color: #667085; }
+.rv-log-trunc-hint { font-weight: 500; color: #b54708; }
 .rv-log-actions { display: inline-flex; align-items: center; gap: 4px; }
 .rv-log-actions .button { padding: 2px 7px; font-size: 10.5px; text-decoration: none; }
 .rv-log-scroll { display: flex; align-items: stretch; max-height: 240px; min-height: 60px; overflow: auto; background: #0f1c2e; }
@@ -849,6 +855,7 @@ html[data-theme="dark"] .tf-code-box textarea,
 html[data-theme="dark"] .tf-ro-code-box .tf-ro-code { background: transparent; border: 0; color: #e2e8f0; }
 html[data-theme="dark"] .it-task-row:hover { background: #1e293b; border-color: #334155; }
 html[data-theme="dark"] .dag-scroll { background-color: #0f172a; background-image: radial-gradient(#334155 0.75px, transparent 0.75px); border-color: #263244; }
+html[data-theme="dark"] .rv-log-trunc-hint { color: #fbbf24; }
 html[data-theme="dark"] .dag-zoom-badge { color: #cbd5e1; background: #1e293b; border-color: #334155; }
 html[data-theme="dark"] .dag-zoom-badge:hover { background: #334155; color: #f8fafc; }
 html[data-theme="dark"] .dag-zoom-badge.is-zoomed { color: #93c5fd; background: #172554; border-color: #1d4ed8; }

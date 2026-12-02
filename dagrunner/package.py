@@ -6,6 +6,7 @@ and refuse online updates.
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -17,11 +18,15 @@ class UpdateError(RuntimeError):
 
 
 def _git(root: Path, *args: str, timeout: float = 30.0) -> subprocess.CompletedProcess:
+    kwargs: dict = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
     return subprocess.run(
         ["git", "-C", str(root), *args],
         capture_output=True,
         timeout=timeout,
         check=False,
+        **kwargs,
     )
 
 

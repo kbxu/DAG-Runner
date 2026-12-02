@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -239,6 +240,50 @@ class UpdateServiceTests(unittest.TestCase):
         self.assertTrue(res2["restarting"])
         self.assertEqual(sat_mgr2.calls, [])
         self.assertEqual(res2["satellites"]["sat-1"]["state"], "skipped")
+
+    def test_satellite_restarting_clears_after_reconnect_with_new_sha(self) -> None:
+        old_sha = "1" * 40
+        new_sha = "2" * 40
+        self.db.upsert_satellite(
+            SatelliteConfig(alias="sat-win", status="online", agent_version="0.1.0")
+        )
+        self.db.set_satellite_status(
+            "sat-win",
+            "online",
+            agent_version="0.1.0",
+            branch_info=json.dumps({"available": True, "local_sha": old_sha}),
+        )
+
+        class _ShaSatelliteManager(_FakeSatelliteManager):
+            def sync_satellite_branch(self, alias, *, remote="origin", branch="main", expected_sha=""):
+                self.calls.append({"alias": alias, "remote": remote, "branch": branch, "expected_sha": expected_sha})
+                return {
+                    "ok": True,
+                    "state": "restarting",
+                    "updated": True,
+                    "new_sha": new_sha,
+                    "message": f"已更新到 {new_sha[:8]}，正在重启",
+                }
+
+        svc = self._service(satellite_manager=_ShaSatelliteManager())
+        res = svc.apply(include_master=False, satellites=["sat-win"])
+        self.assertEqual(res["satellites"]["sat-win"]["state"], "restarting")
+        # Before reconnect with new_sha, status stays restarting
+        self.assertEqual(svc.status()["satellites"]["sat-win"]["state"], "restarting")
+
+        # Satellite finishes restart and re-registers with new_sha
+        self.db.set_satellite_status(
+            "sat-win",
+            "online",
+            agent_version="0.1.0",
+            branch_info=json.dumps({"available": True, "local_sha": new_sha}),
+        )
+        status_after = svc.status()
+        self.assertEqual(status_after["satellites"]["sat-win"]["state"], "done")
+        self.assertIn(new_sha[:8], status_after["satellites"]["sat-win"]["message"])
+        # Persisted in state.json so a fresh UpdateService also sees done
+        svc_reloaded = self._service()
+        self.assertEqual(svc_reloaded.status()["satellites"]["sat-win"]["state"], "done")
 
 
 if __name__ == "__main__":

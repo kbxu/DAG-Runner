@@ -93,6 +93,7 @@ class UpdateService:
             for alias, info in saved_sats.items()
             if isinstance(info, dict)
         }
+        state_dirty = False
         for config in self.database.list_satellites():
             prev = dict(satellites.get(config.alias) or {})
             is_online = config.status == "online"
@@ -102,7 +103,33 @@ class UpdateService:
                 branch_meta = {}
             if not isinstance(branch_meta, dict):
                 branch_meta = {}
-            sat_sha = str(branch_meta.get("local_sha") or prev.get("sha") or "").strip()
+            reported_sha = str(branch_meta.get("local_sha") or "").strip()
+            target_sha = str(prev.get("sha") or "").strip()
+            sat_sha = reported_sha or target_sha
+            # 卫星完成重启并带着目标提交重新注册上线后，结束「重启中」状态并持久化。
+            if is_online and prev.get("state") in ("updating", "restarting"):
+                sha_matched = bool(reported_sha and target_sha and reported_sha == target_sha)
+                reconnected_after = bool(
+                    not target_sha
+                    and config.last_seen
+                    and prev.get("updated")
+                    and str(config.last_seen) > str(prev.get("updated"))
+                )
+                if sha_matched or reconnected_after:
+                    prev["state"] = "done"
+                    prev["message"] = (
+                        f"已更新到 {reported_sha[:8]}" if reported_sha else "已完成重启"
+                    )
+                    prev["updated"] = _now()
+                    if isinstance(self._state.get("satellites"), dict) and config.alias in self._state["satellites"]:
+                        self._state["satellites"][config.alias] = {
+                            **self._state["satellites"][config.alias],
+                            "state": prev["state"],
+                            "message": prev["message"],
+                            "updated": prev["updated"],
+                            **({"sha": reported_sha} if reported_sha else {}),
+                        }
+                        state_dirty = True
             # 卫星重新上线后，清掉上次更新时因离线留下的「已跳过」历史提示。
             if is_online and prev.get("state") == "skipped" and not prev.get("online"):
                 prev["state"] = ""
@@ -134,6 +161,8 @@ class UpdateService:
             if branch_meta:
                 prev["branch"] = branch_meta
             satellites[config.alias] = prev
+        if state_dirty:
+            self._save()
         return satellites
 
     def status(self) -> dict:
@@ -405,6 +434,7 @@ class UpdateService:
                     "state": str(reply.get("state") or ("restarting" if ok else "failed")),
                     "message": str(reply.get("message") or ""),
                     "sha": str(reply.get("sha") or reply.get("new_sha") or ""),
+                    "updated": _now(),
                 }
             except Exception as exc:  # noqa: BLE001 - report per satellite
                 results[config.alias] = {

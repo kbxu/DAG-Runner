@@ -184,6 +184,7 @@ function disposeWorkflowEditor() {
     clearTimeout(workflowEditor.timer);
     clearTimeout(workflowEditor.formSyncTimer);
     clearTimeout(workflowEditor.scheduleSyncTimer);
+    if (workflowEditor.titleRaf) cancelAnimationFrame(workflowEditor.titleRaf);
     workflowEditor.controller?.abort();
     workflowEditor.syncController?.abort();
     workflowEditor = null;
@@ -242,7 +243,7 @@ function initWorkflowEditor() {
     mode: 'form', isEdit: input.id === 'workflowDefinition', formModel: null, formSyncTimer: null, formOpen: new Set(),
     scheduleSyncTimer: null, scheduleDirty: false, dirty: false, syncRevision: 0, syncController: null,
     runnerFieldHtml: '', openSections: new Set(), isReadOnly: isReadOnlyForm, collapseGuardUntil: 0,
-    selectedTask: null, formError, errorTasks: new Set(),
+    selectedTask: null, formError, errorTasks: new Set(), isComposing: false, titleRaf: 0,
   };
   document.querySelector('#modal .modal-card')?.classList.add('form-mode');
   const runnerSelect = document.querySelector('#modalBody #workflowRunner, #modalBody #importRunner');
@@ -259,6 +260,14 @@ function initWorkflowEditor() {
   formPanel.id = 'taskFormPanel';
   formPanel.className = 'task-form-panel';
   yamlLabel.before(formPanel);
+  formPanel.addEventListener('compositionstart', () => {
+    if (workflowEditor) workflowEditor.isComposing = true;
+  });
+  formPanel.addEventListener('compositionend', event => {
+    if (!workflowEditor) return;
+    workflowEditor.isComposing = false;
+    onTaskFormInput(event);
+  });
   formPanel.addEventListener('input', onTaskFormInput);
   formPanel.addEventListener('change', onTaskFormChange);
   formPanel.addEventListener('click', onTaskFormClick);
@@ -276,7 +285,6 @@ function initWorkflowEditor() {
   // 所有工作流编辑都使用表单模式；旧 YAML 编辑器保留在代码中但不再展示。
   yamlLabel.style.display = 'none';
   loadFormModel();
-  queueWorkflowPreview(input.id, 0);
 }
 
 function toggleWorkflowView(direction) {
@@ -420,7 +428,10 @@ function clearPreviewSelection() {
   editor.selectedTask = null;
   editor.formOpen.clear();
   editor.panel.querySelectorAll('.dag-node').forEach(node => node.classList.remove('preview-selected'));
-  document.querySelectorAll('#taskFormPanel details.tf-task').forEach(item => { item.open = false; });
+  document.querySelectorAll('#taskFormPanel details.tf-task').forEach(item => {
+    item.open = false;
+    item.querySelector('.tf-body')?.remove();
+  });
   refreshSelectionHighlight();
   refreshInsertButtons();
 }
@@ -437,13 +448,15 @@ function selectPreviewTask(name, scrollToTask = true, allowToggle = true) {
   editor.panel.querySelectorAll('.dag-node').forEach(node => node.classList.toggle('preview-selected', node.dataset.task === name));
   const card = document.querySelector(`#taskFormPanel details.tf-task[data-task="${CSS.escape(name)}"]`);
   if (card) {
-    // 手风琴：选中一个任务时，其他任务卡片收起。
+    // 手风琴：选中一个任务时，其他任务卡片收起并卸载 body。
     document.querySelectorAll('#taskFormPanel details.tf-task').forEach(item => {
       if (item.dataset.task !== name) {
         item.open = false;
+        item.querySelector('.tf-body')?.remove();
         editor.formOpen.delete(item.dataset.task);
       }
     });
+    ensureTaskCardBody(card, editor);
     card.open = true;
     editor.formOpen.add(name);
     refreshSelectionHighlight();
@@ -494,6 +507,9 @@ function undoWorkflowGeneration() {
 async function setEditorMode(mode) {
   const editor = workflowEditor;
   if (!editor || !editor.isEdit || editor.mode === mode) return;
+  if (mode !== 'form') {
+    try { await flushWorkflowModelSync(); } catch (_) {}
+  }
   editor.mode = mode;
   document.querySelector('#modal .modal-card').classList.toggle('form-mode', mode === 'form');
   editor.input.closest('label').style.display = mode === 'form' ? 'none' : '';
@@ -501,7 +517,10 @@ async function setEditorMode(mode) {
   const button = document.getElementById('editorModeToggle');
   if (button) button.textContent = mode === 'form' ? t('YAML 模式') : t('表单模式');
   if (mode === 'form') await loadFormModel();
-  else queueWorkflowPreview(editor.input.id, 200);
+  else {
+    syncYamlHighlight(editor.input.id, true);
+    queueWorkflowPreview(editor.input.id, 200);
+  }
 }
 
 async function loadFormModel() {
@@ -525,8 +544,11 @@ async function loadFormModel() {
     editor.formModel = model;
     editor.scheduleDirty = false;
     editor.dirty = false;
+    editor.source = editor.input.value;
+    editor.valid = true;
     renderTaskForm();
     renderDraftPreviewFromModel(editor);
+    updateEditorControls();
   } catch (error) {
     panel.innerHTML = `<span class="tf-note">表单加载失败：${esc(error.message)}</span>`;
   }
@@ -560,6 +582,37 @@ function findDuplicateCrons() {
   return [...duplicates];
 }
 
+function scheduleRowsHtml(schedule, readOnly = false) {
+  const disabled = readOnly ? ' disabled' : '';
+  return schedule.crons.length
+    ? schedule.crons.map((cron, index) => `
+      <div class="schedule-row">
+        <span class="schedule-label">${index === 0 ? '定时' : ''}</span>
+        <input type="text" data-field="schedule-cron" data-index="${index}" value="${esc(cron)}" placeholder="分 时 日 月 周"${disabled}>
+        ${readOnly ? '' : `<span class="schedule-actions">
+          <button type="button" class="icon-button" data-action="add-cron" data-index="${index}" title="在下方新增">＋</button>
+          <button type="button" class="icon-button" data-action="remove-cron" data-index="${index}" title="删除该定时"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/></svg></button>
+        </span>`}
+      </div>`).join('')
+    : `<div class="schedule-row schedule-empty-row">
+        <span class="schedule-label">定时</span>
+        ${readOnly ? '<span class="tf-note">未配置定时</span>' : '<button type="button" class="button ghost small" data-action="add-cron">＋ 添加定时</button>'}
+      </div>`;
+}
+
+function renderScheduleRowsOnly() {
+  const editor = workflowEditor;
+  if (!editor || !editor.formModel) return;
+  const host = document.getElementById('tfScheduleRows');
+  if (!host) {
+    renderTaskForm();
+    return;
+  }
+  host.innerHTML = scheduleRowsHtml(editor.formModel.schedule, editor.isReadOnly);
+  updateSectionSummaries();
+  refreshScheduleEnabledState();
+}
+
 function addFormCron(index) {
   const editor = workflowEditor;
   if (!editor || !editor.formModel) return;
@@ -568,8 +621,7 @@ function addFormCron(index) {
   if (index == null) schedule.crons.push(defaultCron);
   else schedule.crons.splice(Number(index) + 1, 0, defaultCron);
   editor.scheduleDirty = true;
-  renderTaskForm();
-  refreshScheduleEnabledState();
+  renderScheduleRowsOnly();
   editor.collapseGuardUntil = Date.now() + 350;
   scheduleFormSync();
 }
@@ -579,8 +631,7 @@ function removeFormCron(index) {
   if (!editor || !editor.formModel) return;
   editor.formModel.schedule.crons.splice(Number(index), 1);
   editor.scheduleDirty = true;
-  renderTaskForm();
-  refreshScheduleEnabledState();
+  renderScheduleRowsOnly();
   editor.collapseGuardUntil = Date.now() + 350;
   scheduleFormSync();
 }
@@ -632,32 +683,52 @@ function onTaskFormScroll(event) {
   if (gutter) gutter.scrollTop = target.scrollTop;
 }
 
-function autoGrowSetup(textarea, force = false) {
-  if (!textarea) return;
-  const lineCount = countTextLines(textarea.value);
-  // 横向滚动条会占用 textarea 内部高度（Windows 下约 15-17px），需计入总高度避免末行被遮挡。
-  const scrollbarH = Math.max(0, textarea.offsetHeight - textarea.clientHeight);
-  const sizeKey = `${lineCount}:${scrollbarH}`;
-  if (!force && textarea.dataset.sizeKey === sizeKey) return;
-  const prevLineCount = Number(textarea.dataset.lineCount || 0);
-  textarea.dataset.sizeKey = sizeKey;
-  textarea.dataset.lineCount = String(lineCount);
+function autoGrowSetupBatch(textareas, force = false) {
+  const items = [];
+  // 先统一读取几何属性，再统一写入样式，避免读-写交替触发强制同步回流。
+  for (const textarea of textareas) {
+    if (!textarea || !textarea.isConnected) continue;
+    const details = textarea.closest('details');
+    if (details && !details.open) continue;
+    const lineCount = countTextLines(textarea.value);
+    const scrollbarH = Math.max(0, textarea.offsetHeight - textarea.clientHeight);
+    const sizeKey = `${lineCount}:${scrollbarH}`;
+    if (!force && textarea.dataset.sizeKey === sizeKey) continue;
+    items.push({
+      textarea,
+      lineCount,
+      scrollbarH,
+      sizeKey,
+      prevLineCount: Number(textarea.dataset.lineCount || 0),
+      scrollTop: textarea.scrollTop,
+      gutter: textarea.closest('.tf-code-box')?.querySelector('.tf-code-gutter') || null,
+    });
+  }
   const lineHeight = 18;
   const padY = 10;
   const maxLines = 8;
-  const visibleLines = Math.min(Math.max(1, lineCount), maxLines);
-  const heightPx = `${visibleLines * lineHeight + padY + scrollbarH}px`;
-  if (textarea.style.height !== heightPx) textarea.style.height = heightPx;
-  const nextOverflowY = lineCount > maxLines ? 'auto' : 'hidden';
-  if (textarea.style.overflowY !== nextOverflowY) textarea.style.overflowY = nextOverflowY;
-  const gutter = textarea.closest('.tf-code-box')?.querySelector('.tf-code-gutter');
-  if (gutter) {
-    if (force || prevLineCount !== lineCount) gutter.textContent = codeLineNumbers(lineCount);
-    if (gutter.style.height !== heightPx) gutter.style.height = heightPx;
-    const padBottom = `${5 + scrollbarH}px`;
-    if (gutter.style.paddingBottom !== padBottom) gutter.style.paddingBottom = padBottom;
-    gutter.scrollTop = textarea.scrollTop;
+  for (const item of items) {
+    const {textarea, lineCount, scrollbarH, sizeKey, prevLineCount, scrollTop, gutter} = item;
+    textarea.dataset.sizeKey = sizeKey;
+    textarea.dataset.lineCount = String(lineCount);
+    const visibleLines = Math.min(Math.max(1, lineCount), maxLines);
+    const heightPx = `${visibleLines * lineHeight + padY + scrollbarH}px`;
+    if (textarea.style.height !== heightPx) textarea.style.height = heightPx;
+    const nextOverflowY = lineCount > maxLines ? 'auto' : 'hidden';
+    if (textarea.style.overflowY !== nextOverflowY) textarea.style.overflowY = nextOverflowY;
+    if (gutter) {
+      if (force || prevLineCount !== lineCount) gutter.textContent = codeLineNumbers(lineCount);
+      if (gutter.style.height !== heightPx) gutter.style.height = heightPx;
+      const padBottom = `${5 + scrollbarH}px`;
+      if (gutter.style.paddingBottom !== padBottom) gutter.style.paddingBottom = padBottom;
+      gutter.scrollTop = scrollTop;
+    }
   }
+}
+
+function autoGrowSetup(textarea, force = false) {
+  if (!textarea) return;
+  autoGrowSetupBatch([textarea], force);
 }
 
 function scheduleSummaryBadge(schedule, timeout) {
@@ -695,20 +766,7 @@ function schedulePanelHtml(model, options = {}) {
   const disabled = readOnly ? ' disabled' : '';
   const hasCron = schedule.crons.some(item => item.trim());
   const open = options.openSections ? options.openSections.has('schedule') : false;
-  const rows = schedule.crons.length
-    ? schedule.crons.map((cron, index) => `
-      <div class="schedule-row">
-        <span class="schedule-label">${index === 0 ? '定时' : ''}</span>
-        <input type="text" data-field="schedule-cron" data-index="${index}" value="${esc(cron)}" placeholder="分 时 日 月 周"${disabled}>
-        ${readOnly ? '' : `<span class="schedule-actions">
-          <button type="button" class="icon-button" data-action="add-cron" data-index="${index}" title="在下方新增">＋</button>
-          <button type="button" class="icon-button" data-action="remove-cron" data-index="${index}" title="删除该定时"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/></svg></button>
-        </span>`}
-      </div>`).join('')
-    : `<div class="schedule-row schedule-empty-row">
-        <span class="schedule-label">定时</span>
-        ${readOnly ? '<span class="tf-note">未配置定时</span>' : '<button type="button" class="button ghost small" data-action="add-cron">＋ 添加定时</button>'}
-      </div>`;
+  const rows = scheduleRowsHtml(schedule, readOnly);
   return `<details class="tf-panel tf-collapse" data-section="schedule"${open ? ' open' : ''}>
     <summary class="tf-panel-head">
       <span class="tf-section-head">定时配置<span class="tf-subhint">保存时一并生效</span></span>
@@ -780,13 +838,20 @@ function taskRunnerOptionsHtml(selected, workflowRunner) {
   return options.join('');
 }
 
-function taskCardHtml(model, task, index, options = {}) {
-  const names = Object.fromEntries(model.tasks.map(item => [item.name, item.description || item.name]));
-  const byName = new Map(model.tasks.map(item => [item.name, item]));
+function buildTaskLookup(tasks) {
+  const names = Object.create(null);
+  const byName = new Map();
+  for (const item of tasks || []) {
+    names[item.name] = item.description || item.name;
+    byName.set(item.name, item);
+  }
+  return {names, byName};
+}
+
+function taskCardBodyHtml(model, task, index, lookup, options = {}) {
+  const {names, byName} = lookup || buildTaskLookup(model.tasks);
   const readOnly = Boolean(options.readOnly);
   const disabled = readOnly ? ' disabled' : '';
-  const open = options.openTasks ? options.openTasks.has(task.name) : false;
-  const hasError = options.errorTasks ? options.errorTasks.has(task.name) : false;
   // 依赖候选项：默认展示前面的任务，同时保留乱序导入场景下已存在的其他依赖防止静默丢失。
   const preceding = model.tasks.slice(0, index);
   const precedingSet = new Set(preceding.map(item => item.name));
@@ -794,7 +859,6 @@ function taskCardHtml(model, task, index, options = {}) {
     .filter(id => id !== task.name && !precedingSet.has(id) && byName.has(id))
     .map(id => byName.get(id));
   const depCandidates = [...preceding, ...extraDeps];
-  const depsText = task.depends.length ? task.depends.map(id => names[id] || id).join('、') : '无依赖';
   const depBoxes = depCandidates.map(item => `
       <label><input type="checkbox" data-field="depends" data-task="${esc(task.name)}" value="${esc(item.name)}"${task.depends.includes(item.name) ? ' checked' : ''}${disabled}>
         <span class="tf-opt-name">${esc(item.description || item.name)}</span><span class="tf-opt-id mono">${esc(item.name)}</span></label>`).join('');
@@ -851,14 +915,7 @@ function taskCardHtml(model, task, index, options = {}) {
     : `<div class="tf-task-runner-col tf-task-runner-empty">
         <div class="tf-label-row tf-label-row-end">${statusMenu}</div>
       </div>`;
-  return `<details class="tf-task${hasError ? ' tf-has-error' : ''}" data-task="${esc(task.name)}"${open ? ' open' : ''}>
-    <summary>
-      <span class="tf-tags"><span class="tf-tag ${task.type}${task.enabled ? '' : ' is-disabled'}">${task.type === 'condition' ? '条件' : '任务'}</span></span>
-      <span class="tf-caret">▶</span>
-      <span class="tf-heading"><span class="tf-title">${esc(task.description || '（未命名任务）')}</span><span class="tf-id mono">${esc(task.name)}</span></span>
-      <span class="tf-deps"><span class="tf-deps-text" title="依赖：${esc(depsText)}">${task.depends.length ? `← ${esc(depsText)}` : '无依赖'}</span></span>
-    </summary>
-    <div class="tf-body">
+  return `<div class="tf-body">
       <div class="tf-title-runner-grid">
         <div class="tf-title-col">
           <div class="tf-label-row">
@@ -880,8 +937,79 @@ function taskCardHtml(model, task, index, options = {}) {
       </div>
       ${body}
       ${branches}
-    </div>
+    </div>`;
+}
+
+function taskCardHtml(model, task, index, options = {}, lookup = null) {
+  const resolvedLookup = lookup || buildTaskLookup(model.tasks);
+  const open = options.openTasks ? options.openTasks.has(task.name) : false;
+  const hasError = options.errorTasks ? options.errorTasks.has(task.name) : false;
+  const depsText = task.depends.length ? task.depends.map(id => resolvedLookup.names[id] || id).join('、') : '无依赖';
+  const bodyHtml = open ? taskCardBodyHtml(model, task, index, resolvedLookup, options) : '';
+  return `<details class="tf-task${hasError ? ' tf-has-error' : ''}" data-task="${esc(task.name)}"${open ? ' open' : ''}>
+    <summary>
+      <span class="tf-tags"><span class="tf-tag ${task.type}${task.enabled ? '' : ' is-disabled'}">${task.type === 'condition' ? '条件' : '任务'}</span></span>
+      <span class="tf-caret">▶</span>
+      <span class="tf-heading"><span class="tf-title">${esc(task.description || '（未命名任务）')}</span><span class="tf-id mono">${esc(task.name)}</span></span>
+      <span class="tf-deps"><span class="tf-deps-text" title="依赖：${esc(depsText)}">${task.depends.length ? `← ${esc(depsText)}` : '无依赖'}</span></span>
+    </summary>
+    ${bodyHtml}
   </details>`;
+}
+
+function ensureTaskCardBody(card, editor, forceRebuild = false) {
+  if (!card || !editor?.formModel) return;
+  const existing = card.querySelector('.tf-body');
+  if (existing && !forceRebuild) return;
+  const taskName = card.dataset.task;
+  const tasks = editor.formModel.tasks || [];
+  const index = tasks.findIndex(item => item.name === taskName);
+  if (index < 0) return;
+  const lookup = buildTaskLookup(tasks);
+  const html = taskCardBodyHtml(editor.formModel, tasks[index], index, lookup, {readOnly: editor.isReadOnly});
+  if (existing) existing.remove();
+  card.insertAdjacentHTML('beforeend', html);
+  const cmd = card.querySelector('.tf-command');
+  if (cmd) autoGrowSetup(cmd, true);
+}
+
+function updateTaskSummaryDeps(task, lookup) {
+  const depsEl = document.querySelector(`#taskFormPanel details.tf-task[data-task="${CSS.escape(task.name)}"] .tf-deps-text`);
+  if (!depsEl) return;
+  const depsText = (task.depends || []).length
+    ? task.depends.map(id => lookup.names[id] || id).join('、')
+    : '无依赖';
+  depsEl.textContent = (task.depends || []).length ? `← ${depsText}` : '无依赖';
+  depsEl.title = `依赖：${depsText}`;
+}
+
+function renderTaskListOnly() {
+  const editor = workflowEditor;
+  if (!editor || !editor.formModel) return;
+  const listHost = document.querySelector('#taskFormPanel .tf-tasks');
+  if (!listHost) {
+    renderTaskForm();
+    return;
+  }
+  const sections = document.getElementById('tfSections');
+  const prevScroll = sections?.scrollTop || 0;
+  const model = editor.formModel;
+  const options = {
+    readOnly: editor.isReadOnly,
+    openTasks: editor.formOpen,
+    errorTasks: editor.errorTasks,
+  };
+  const lookup = buildTaskLookup(model.tasks);
+  const cards = model.tasks.map((task, index) =>
+    taskCardHtml(model, task, index, options, lookup)
+  ).join('');
+  listHost.innerHTML = cards || '<div class="tf-empty-tasks">暂无任务，点击上方「＋ 新增任务」开始创建</div>';
+  const countBadge = document.querySelector('#taskFormPanel .tf-list-head .tf-count-badge');
+  if (countBadge) countBadge.textContent = String(model.tasks.length);
+  autoGrowSetupBatch(document.querySelectorAll('#taskFormPanel details.tf-task[open] .tf-command'));
+  refreshSelectionHighlight();
+  refreshInsertButtons();
+  if (sections) sections.scrollTop = prevScroll;
 }
 
 function renderTaskForm() {
@@ -895,20 +1023,23 @@ function renderTaskForm() {
     openTasks: editor.formOpen,
     errorTasks: editor.errorTasks,
   };
-  const addButtons = editor.isReadOnly ? '' : `<button type="button" id="tfAddCommand" class="button small" data-action="add-command">＋ 普通任务</button>`
-    + `<button type="button" id="tfAddCondition" class="button small" data-action="add-condition">＋ 条件任务</button>`;
+  const addButtons = editor.isReadOnly ? '' : `<button type="button" id="tfAddTask" class="button small" data-action="add-task">＋ 新增任务</button>`;
+  const lookup = buildTaskLookup(model.tasks);
   const cards = model.tasks.map((task, index) =>
-    taskCardHtml(model, task, index, options)
+    taskCardHtml(model, task, index, options, lookup)
   ).join('');
   document.getElementById('taskFormPanel').innerHTML = `<div id="tfSections" class="tf-sections">`
     + schedulePanelHtml(model, options)
     + setupPanelHtml(model, {...options, runnerFieldHtml: editor.runnerFieldHtml})
-    + `<div class="tf-panel tf-task-list-panel">${taskListToolbarHtml(addButtons, model.tasks.length)}<div class="tf-tasks">${cards || '<div class="tf-empty-tasks">暂无任务，点击上方「＋ 普通任务」开始创建</div>'}</div></div>`
+    + `<div class="tf-panel tf-task-list-panel">${taskListToolbarHtml(addButtons, model.tasks.length)}<div class="tf-tasks">${cards || '<div class="tf-empty-tasks">暂无任务，点击上方「＋ 新增任务」开始创建</div>'}</div></div>`
     + `</div>`;
   const runnerSelect = document.querySelector('#taskFormPanel #workflowRunner, #taskFormPanel #importRunner');
   if (runnerSelect && model.runner) runnerSelect.value = model.runner;
-  autoGrowSetup(document.getElementById('tfSetup'));
-  document.querySelectorAll('#taskFormPanel .tf-command').forEach(autoGrowSetup);
+  const visibleTextareas = [];
+  const setupEl = document.getElementById('tfSetup');
+  if (setupEl && editor.openSections.has('setup')) visibleTextareas.push(setupEl);
+  document.querySelectorAll('#taskFormPanel details.tf-task[open] .tf-command').forEach(el => visibleTextareas.push(el));
+  autoGrowSetupBatch(visibleTextareas);
   refreshSelectionHighlight();
   refreshInsertButtons();
   const nextSections = document.getElementById('tfSections');
@@ -945,19 +1076,12 @@ function refreshInsertButtons() {
       hint.classList.remove('active');
     }
   }
-  const addCommandBtn = document.querySelector('#taskFormPanel [data-action="add-command"]');
-  if (addCommandBtn) {
-    addCommandBtn.disabled = false;
-    addCommandBtn.title = !tasks.length
+  const addTaskBtn = document.querySelector('#taskFormPanel [data-action="add-task"]');
+  if (addTaskBtn) {
+    addTaskBtn.disabled = false;
+    addTaskBtn.title = !tasks.length
       ? t("新增第一个普通任务")
-      : t("选择参考任务及前后位置插入普通任务");
-  }
-  const addConditionBtn = document.querySelector('#taskFormPanel [data-action="add-condition"]');
-  if (addConditionBtn) {
-    addConditionBtn.disabled = !tasks.length;
-    addConditionBtn.title = !tasks.length
-      ? t("请先新增普通任务作为前置依赖")
-      : t("选择参考任务及前后位置插入条件分支");
+      : t("选择任务类型、参考任务及前后位置插入");
   }
 }
 
@@ -971,7 +1095,7 @@ function scheduleFormSync() {
   }
   clearFormError();
   clearTimeout(editor.formSyncTimer);
-  editor.formSyncTimer = setTimeout(() => syncFormToServer(false), 350);
+  editor.formSyncTimer = null;
 }
 
 async function flushWorkflowModelSync() {
@@ -992,7 +1116,7 @@ async function syncFormToServer(throwOnError = false) {
   const revision = ++editor.syncRevision;
   editor.busy = true;
   updateEditorControls();
-  setPreviewStatus('同步中…', 'syncing');
+  if (!throwOnError) setPreviewStatus('同步中…', 'syncing');
   try {
     const payload = {
       setup: editor.formModel.setup,
@@ -1017,17 +1141,17 @@ async function syncFormToServer(throwOnError = false) {
     if (workflowEditor !== editor || revision !== editor.syncRevision) return;
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
     editor.input.value = data.definition;
-    syncYamlHighlight(editor.input.id, true);
+    if (editor.mode !== 'form') syncYamlHighlight(editor.input.id, true);
     editor.source = editor.input.value;
     editor.tasks = Array.isArray(data.tasks) ? data.tasks : [];
     editor.dirty = false;
     editor.valid = !data.warning;
-    renderPreviewGraph(editor);
+    if (!throwOnError) renderPreviewGraph(editor);
   } catch (error) {
     if (error.name === 'AbortError' || workflowEditor !== editor || revision !== editor.syncRevision) return;
     editor.valid = false;
     editor.dirty = true;
-    renderDraftPreviewFromModel(editor);
+    if (!throwOnError) renderDraftPreviewFromModel(editor);
     setPreviewStatus(`同步失败：${error.message}`, 'error');
     if (throwOnError) throw error;
   } finally {
@@ -1069,10 +1193,36 @@ function syncTaskTitleReferences(task) {
   if (editor.selectedTask === taskId) refreshInsertButtons();
 }
 
+function updateSvgTaskTitle(editor, task) {
+  const node = editor.panel?.querySelector(`.dag-node[data-task="${CSS.escape(task.name)}"]`);
+  if (!node) return false;
+  const titleEl = node.querySelector('.dag-node-title');
+  if (!titleEl) return false;
+  const rawTitle = task.description || task.name;
+  titleEl.textContent = typeof truncateSvgText === 'function'
+    ? truncateSvgText(rawTitle, 190 - 37, '700 12px Inter, "Microsoft YaHei", "Segoe UI", sans-serif')
+    : rawTitle;
+  const existingTask = (editor.tasks || []).find(item => item.name === task.name);
+  if (existingTask) existingTask.description = task.description;
+  return true;
+}
+
+function scheduleTitlePreviewUpdate(editor, task, emptinessChanged) {
+  if (editor.titleRaf) cancelAnimationFrame(editor.titleRaf);
+  editor.titleRaf = requestAnimationFrame(() => {
+    editor.titleRaf = 0;
+    if (workflowEditor !== editor) return;
+    if (emptinessChanged || !updateSvgTaskTitle(editor, task)) {
+      renderDraftPreviewFromModel(editor);
+    }
+  });
+}
+
 function onTaskFormInput(event) {
   const editor = workflowEditor;
   if (!editor || !editor.formModel) return;
-  const field = event.target.dataset.field;
+  const field = event.target?.dataset?.field;
+  if (!field) return;
   const task = editor.formModel.tasks.find(item => item.name === event.target.dataset.task);
   if (field === 'setup') {
     editor.formModel.setup = event.target.value;
@@ -1092,9 +1242,15 @@ function onTaskFormInput(event) {
     updateSectionSummaries();
   } else if (task) {
     if (field === 'title') {
+      const wasEmpty = !String(task.description || '').trim();
       task.description = event.target.value;
+      const isEmpty = !String(task.description || '').trim();
+      if (editor.isComposing) {
+        scheduleFormSync();
+        return;
+      }
       syncTaskTitleReferences(task);
-      renderDraftPreviewFromModel(editor);
+      scheduleTitlePreviewUpdate(editor, task, wasEmpty !== isEmpty);
     } else if (field === 'task-timeout') {
       const raw = String(event.target.value ?? '').trim();
       task.timeout = /^-?\d+$/.test(raw) ? Number(raw) : raw;
@@ -1107,6 +1263,25 @@ function onTaskFormInput(event) {
     }
   }
   scheduleFormSync();
+}
+
+function updateTaskEnabledDom(editor, task) {
+  const card = document.querySelector(`#taskFormPanel details.tf-task[data-task="${CSS.escape(task.name)}"]`);
+  if (!card) return;
+  card.querySelector('summary .tf-tag')?.classList.toggle('is-disabled', !task.enabled);
+  const trigger = card.querySelector('.tf-menu-trigger');
+  if (trigger) {
+    trigger.classList.toggle('is-enabled', task.enabled);
+    trigger.classList.toggle('is-disabled', !task.enabled);
+    trigger.textContent = `${task.enabled ? '启用' : '停用'} ▾`;
+  }
+  card.querySelectorAll('.tf-menu-item[data-action="set-enabled"]').forEach(btn => {
+    const isCurrent = (btn.dataset.enabled === 'true') === Boolean(task.enabled);
+    btn.classList.toggle('is-current', isCurrent);
+    const check = btn.querySelector('.tf-menu-check');
+    if (isCurrent && !check) btn.insertAdjacentHTML('beforeend', '<span class="tf-menu-check">✓</span>');
+    else if (!isCurrent && check) check.remove();
+  });
 }
 
 function onTaskFormChange(event) {
@@ -1122,14 +1297,15 @@ function onTaskFormChange(event) {
   }
   const task = editor.formModel.tasks.find(item => item.name === event.target.dataset.task);
   if (!field || !task) return;
-  const byName = new Map(editor.formModel.tasks.map(item => [item.name, item]));
+  const lookup = buildTaskLookup(editor.formModel.tasks);
+  const {names, byName} = lookup;
   if (field === 'title') {
     task.description = event.target.value;
     syncTaskTitleReferences(task);
     renderDraftPreviewFromModel(editor);
   } else if (field === 'enabled') {
     task.enabled = event.target.checked;
-    renderTaskForm();
+    updateTaskEnabledDom(editor, task);
     renderDraftPreviewFromModel(editor);
   } else if (field === 'task-runner') {
     task.runner = event.target.value;
@@ -1149,9 +1325,21 @@ function onTaskFormChange(event) {
       if (parent && parent.type === 'condition') {
         parent.success = (parent.success || []).filter(id => id !== task.name);
         parent.failure = (parent.failure || []).filter(id => id !== task.name);
+        const parentCard = document.querySelector(`#taskFormPanel details.tf-task[data-task="${CSS.escape(parent.name)}"]`);
+        if (parentCard?.open) ensureTaskCardBody(parentCard, editor, true);
       }
     }
-    renderTaskForm();
+    updateTaskSummaryDeps(task, lookup);
+    const depCount = root.querySelector('.tf-dep-block .subhead .note');
+    if (depCount) depCount.textContent = `${task.depends.length} 项`;
+    if (task.type === 'condition') {
+      const chips = root.querySelector('.tf-cond-basis .tf-chips');
+      if (chips) {
+        chips.innerHTML = task.depends.length
+          ? task.depends.map(id => `<span class="tf-chip" data-ref-task="${esc(id)}">${esc(names[id] || id)}</span>`).join('')
+          : '<span class="tf-note warn">需至少选择 1 个依赖</span>';
+      }
+    }
     renderDraftPreviewFromModel(editor);
   } else if (field === 'success' || field === 'failure') {
     const otherField = field === 'success' ? 'failure' : 'success';
@@ -1162,12 +1350,17 @@ function onTaskFormChange(event) {
     task[field] = nextTargets;
     // 分支互斥：勾选进一侧分支时，自动从另一侧分支移除。
     task[otherField] = (task[otherField] || []).filter(id => !nextTargetSet.has(id));
+    root.querySelectorAll(`[data-field="${otherField}"]`).forEach(box => {
+      if (nextTargetSet.has(box.value)) box.checked = false;
+    });
+    const touchedTargets = new Set();
     // 正向联动：勾选分支目标 -> 自动添加对该条件任务的依赖。
     for (const addedId of nextTargets) {
       if (prevTargets.has(addedId)) continue;
       const target = byName.get(addedId);
       if (target && !target.depends.includes(task.name)) {
         target.depends.push(task.name);
+        touchedTargets.add(target);
       }
     }
     // 取消分支目标 -> 同步移除目标对该条件任务的依赖（若未留在另一分支中）。
@@ -1177,9 +1370,17 @@ function onTaskFormChange(event) {
       const target = byName.get(removedId);
       if (target) {
         target.depends = (target.depends || []).filter(id => id !== task.name);
+        touchedTargets.add(target);
       }
     }
-    renderTaskForm();
+    const branchBlocks = root.querySelectorAll('.tf-branch-grid .tf-block .subhead .note');
+    if (branchBlocks[0]) branchBlocks[0].textContent = String(task.success.length);
+    if (branchBlocks[1]) branchBlocks[1].textContent = String(task.failure.length);
+    for (const target of touchedTargets) {
+      updateTaskSummaryDeps(target, lookup);
+      const targetCard = document.querySelector(`#taskFormPanel details.tf-task[data-task="${CSS.escape(target.name)}"]`);
+      if (targetCard?.open) ensureTaskCardBody(targetCard, editor, true);
+    }
     renderDraftPreviewFromModel(editor);
   }
   scheduleFormSync();
@@ -1204,12 +1405,10 @@ function setFormTaskEnabled(name, enabled) {
   const editor = workflowEditor;
   if (!editor || !editor.formModel) return;
   const task = editor.formModel.tasks.find(item => item.name === name);
-  if (!task || task.enabled === enabled) {
-    closeAllTaskMenus();
-    return;
-  }
+  closeAllTaskMenus();
+  if (!task || task.enabled === enabled) return;
   task.enabled = enabled;
-  renderTaskForm();
+  updateTaskEnabledDom(editor, task);
   renderDraftPreviewFromModel(editor);
   scheduleFormSync();
 }
@@ -1234,6 +1433,7 @@ function onTaskFormClick(event) {
   closeAllTaskMenus();
   if (action === 'expand') toggleTaskForm(true);
   else if (action === 'collapse') toggleTaskForm(false);
+  else if (action === 'add-task') addFormTask('command');
   else if (action === 'add-command') addFormTask('command');
   else if (action === 'add-condition') addFormTask('condition');
   else if (action === 'add-cron') addFormCron(actionButton.dataset.index);
@@ -1258,6 +1458,7 @@ function onTaskFormToggle(event) {
   if (!target.matches('details.tf-task')) return;
   if (target.open) {
     editor.formOpen.add(target.dataset.task);
+    ensureTaskCardBody(target, editor);
     autoGrowSetup(target.querySelector('.tf-command'), true);
     // 展开任务卡片即选中它，作为新增任务的插入锚点。
     editor.selectedTask = target.dataset.task;
@@ -1269,6 +1470,7 @@ function onTaskFormToggle(event) {
     });
   } else {
     editor.formOpen.delete(target.dataset.task);
+    target.querySelector('.tf-body')?.remove();
     if (editor.selectedTask === target.dataset.task) {
       editor.selectedTask = null;
       editor.selected = null;
@@ -1284,7 +1486,7 @@ function toggleTaskForm(open) {
   if (!editor) return;
   editor.formOpen.clear();
   if (open) editor.formModel.tasks.forEach(task => editor.formOpen.add(task.name));
-  renderTaskForm();
+  renderTaskListOnly();
 }
 
 let insertTaskModalState = null;
@@ -1297,19 +1499,19 @@ function closeInsertTaskModal() {
   document.getElementById('insertTaskModal')?.remove();
 }
 
-function openInsertTaskModal(type) {
+function openInsertTaskModal(initialType = 'command') {
   const editor = workflowEditor;
   if (!editor || !editor.formModel) return;
   const tasks = editor.formModel.tasks || [];
   if (!tasks.length) {
-    insertFormTaskAt(type, null, 'after');
+    insertFormTaskAt('command', null, 'after');
     return;
   }
   closeInsertTaskModal();
   const hasSelected = editor.selectedTask && tasks.some(item => item.name === editor.selectedTask);
   const defaultAnchor = hasSelected ? editor.selectedTask : tasks[tasks.length - 1].name;
   const state = {
-    type,
+    type: initialType === 'condition' ? 'condition' : 'command',
     anchor: defaultAnchor,
     position: 'after',
     onKeyDown: event => {
@@ -1332,7 +1534,6 @@ function openInsertTaskModal(type) {
     if (event.target === overlay) closeInsertTaskModal();
   });
 
-  const titleText = type === 'condition' ? t('插入条件任务') : t('插入普通任务');
   const rowsHtml = tasks.map((item, idx) => {
     const itemTitle = item.description || item.name;
     const tagText = item.type === 'condition' ? t('条件') : t('任务');
@@ -1348,8 +1549,28 @@ function openInsertTaskModal(type) {
 
   overlay.innerHTML = `<div class="modal-card insert-task-card">
     <div class="modal-head">
-      <h3>${esc(titleText)}</h3>
+      <h3>${esc(t('新增任务'))}</h3>
       <button type="button" class="icon-button" data-it-action="cancel" aria-label="${esc(t('关闭'))}">×</button>
+    </div>
+    <div class="it-type-section">
+      <div class="it-col-head"><span>${esc(t('任务类型'))}</span></div>
+      <div class="it-type-options">
+        <label class="it-pos-card${state.type === 'command' ? ' is-selected' : ''}" data-type-card="command">
+          <input type="radio" name="itType" value="command"${state.type === 'command' ? ' checked' : ''}>
+          <span class="it-pos-text">
+            <strong>${esc(t('普通任务'))}</strong>
+            <span class="it-pos-desc">${esc(t('执行命令或脚本'))}</span>
+          </span>
+        </label>
+        <label class="it-pos-card${state.type === 'condition' ? ' is-selected' : ''}" data-type-card="condition">
+          <input type="radio" name="itType" value="condition"${state.type === 'condition' ? ' checked' : ''}>
+          <span class="it-pos-text">
+            <strong>${esc(t('条件任务'))}</strong>
+            <span class="it-pos-desc">${esc(t('按前置结果分流（自动附带 2 个分支）'))}</span>
+          </span>
+        </label>
+      </div>
+      <div class="it-type-hint" id="itTypeHint"></div>
     </div>
     <div class="it-body">
       <div class="it-col-list">
@@ -1363,7 +1584,7 @@ function openInsertTaskModal(type) {
             <input type="radio" name="itPosition" value="before">
             <span class="it-pos-text">
               <strong>${esc(t('在选中任务之前'))}</strong>
-              <span class="it-pos-desc" data-pos-desc="before">${esc(type === 'condition' ? t('插入到上方并依赖其前序任务') : t('插入到上方（无前置依赖）'))}</span>
+              <span class="it-pos-desc" data-pos-desc="before"></span>
             </span>
           </label>
           <label class="it-pos-card is-selected" data-pos-card="after">
@@ -1387,9 +1608,22 @@ function openInsertTaskModal(type) {
     const idx = tasks.findIndex(item => item.name === state.anchor);
     const anchorTask = idx >= 0 ? tasks[idx] : tasks[tasks.length - 1];
     const anchorLabel = anchorTask.description || anchorTask.name;
-    const beforeBlocked = state.type === 'condition' && idx === 0;
+    const isCondition = state.type === 'condition';
+    const beforeBlocked = isCondition && idx === 0;
     if (beforeBlocked && state.position === 'before') {
       state.position = 'after';
+    }
+    overlay.querySelectorAll('[data-type-card]').forEach(card => {
+      card.classList.toggle('is-selected', card.dataset.typeCard === state.type);
+    });
+    overlay.querySelectorAll('input[name="itType"]').forEach(radio => {
+      radio.checked = radio.value === state.type;
+    });
+    const typeHint = overlay.querySelector('#itTypeHint');
+    if (typeHint) {
+      typeHint.textContent = isCondition
+        ? t('适用位置：第 2 位及之后（需依赖前置任务作为判断依据，不可放在第 1 个任务之前）')
+        : t('适用位置：任意位置（可放在第 1 个任务之前，也可放在任意任务之后）');
     }
     overlay.querySelectorAll('.it-task-row').forEach(row => {
       row.classList.toggle('is-selected', row.dataset.anchor === state.anchor);
@@ -1412,13 +1646,15 @@ function openInsertTaskModal(type) {
     if (beforeDesc) {
       beforeDesc.textContent = beforeBlocked
         ? t('首个位置无前置任务，无法插入条件任务')
-        : (state.type === 'condition' ? t('插入到上方并依赖其前序任务') : t('插入到上方（无前置依赖）'));
+        : (isCondition ? t('插入到上方并依赖其前序任务') : t('插入到上方（无前置依赖）'));
     }
     const preview = overlay.querySelector('#itPreviewNote');
     if (preview) {
       const targetOrder = state.position === 'before' ? idx + 1 : idx + 2;
       const dirText = state.position === 'before' ? t('之前') : t('之后');
-      preview.textContent = t('将插入到第 {order} 位（「{name}」{dir}）', {
+      const typeLabel = isCondition ? t('条件任务') : t('普通任务');
+      preview.textContent = t('将插入{type}到第 {order} 位（「{name}」{dir}）', {
+        type: typeLabel,
         order: targetOrder,
         name: anchorLabel,
         dir: dirText,
@@ -1445,7 +1681,10 @@ function openInsertTaskModal(type) {
   });
 
   overlay.addEventListener('change', event => {
-    if (event.target?.name === 'itPosition') {
+    if (event.target?.name === 'itType') {
+      state.type = event.target.value === 'condition' ? 'condition' : 'command';
+      syncUi();
+    } else if (event.target?.name === 'itPosition') {
       state.position = event.target.value === 'before' ? 'before' : 'after';
       syncUi();
     }
@@ -1506,7 +1745,7 @@ function insertFormTaskAt(type, anchorName, position = 'after') {
     editor.selected = id;
     editor.formOpen.clear();
     editor.formOpen.add(id);
-    renderTaskForm();
+    renderTaskListOnly();
     renderDraftPreviewFromModel(editor);
     scheduleFormSync();
     return;
@@ -1571,7 +1810,7 @@ function insertFormTaskAt(type, anchorName, position = 'after') {
   // 新任务默认选中并展开，其余任务卡片折叠。
   editor.formOpen.clear();
   editor.formOpen.add(id);
-  renderTaskForm();
+  renderTaskListOnly();
   renderDraftPreviewFromModel(editor);
   scheduleFormSync();
   document.querySelector(`#taskFormPanel details.tf-task[data-task="${CSS.escape(id)}"]`)?.scrollIntoView({block: 'nearest'});
@@ -1590,7 +1829,7 @@ function deleteFormTask(name) {
   });
   editor.formOpen.delete(name);
   editor.errorTasks?.delete(name);
-  renderTaskForm();
+  renderTaskListOnly();
   renderDraftPreviewFromModel(editor);
   scheduleFormSync();
 }
@@ -1777,8 +2016,13 @@ function focusErrorTask(taskName) {
   const card = document.querySelector(`#taskFormPanel details.tf-task[data-task="${CSS.escape(taskName)}"]`);
   if (card) {
     document.querySelectorAll('#taskFormPanel details.tf-task').forEach(item => {
-      item.open = item.dataset.task === taskName;
+      if (item.dataset.task !== taskName) {
+        item.open = false;
+        item.querySelector('.tf-body')?.remove();
+      }
     });
+    ensureTaskCardBody(card, editor);
+    card.open = true;
     refreshSelectionHighlight();
     refreshInsertButtons();
     card.scrollIntoView({behavior: 'smooth', block: 'nearest'});

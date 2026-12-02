@@ -1220,7 +1220,12 @@ function onRunnerSelectChange(editorId, runner) {
   if (!textarea) return;
   if (typeof workflowEditor !== "undefined" && workflowEditor && workflowEditor.input?.id === editorId && workflowEditor.mode === "form" && workflowEditor.formModel) {
     workflowEditor.formModel.runner = runner === "local" ? "" : runner;
-    if (typeof renderTaskForm === "function") renderTaskForm();
+    if (typeof updateSectionSummaries === "function") updateSectionSummaries();
+    const defaultLabel = workflowEditor.formModel.runner || t("本机");
+    const followText = `${t("跟随工作流")}（${defaultLabel}）`;
+    document.querySelectorAll('#taskFormPanel select.tf-task-runner option[value=""]').forEach(opt => {
+      opt.textContent = followText;
+    });
     if (typeof renderDraftPreviewFromModel === "function") renderDraftPreviewFromModel(workflowEditor);
     if (typeof scheduleFormSync === "function") scheduleFormSync();
     return;
@@ -1461,17 +1466,28 @@ function showDag(name) {
 }
 
 const svgTextMeasureContext = document.createElement('canvas').getContext('2d');
+const svgTextTruncateCache = new Map();
 function truncateSvgText(text, maxWidth, font) {
   const value=String(text ?? "");
   if (!value) return "";
+  const cacheKey = `${font}\0${maxWidth}\0${value}`;
+  const cached = svgTextTruncateCache.get(cacheKey);
+  if (cached !== undefined) return cached;
   svgTextMeasureContext.font=font;
-  if (svgTextMeasureContext.measureText(value).width <= maxWidth) return value;
-  const ellipsis="…";
-  let truncated=value;
-  while (truncated.length > 1 && svgTextMeasureContext.measureText(truncated + ellipsis).width > maxWidth) {
-    truncated=truncated.slice(0, -1);
+  let result = value;
+  if (svgTextMeasureContext.measureText(value).width > maxWidth) {
+    const ellipsis="…";
+    let lo = 1, hi = value.length;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (svgTextMeasureContext.measureText(value.slice(0, mid) + ellipsis).width <= maxWidth) lo = mid;
+      else hi = mid - 1;
+    }
+    result = value.slice(0, lo) + ellipsis;
   }
-  return truncated + ellipsis;
+  if (svgTextTruncateCache.size > 2000) svgTextTruncateCache.clear();
+  svgTextTruncateCache.set(cacheKey, result);
+  return result;
 }
 
 function buildDagSvg(tasks, workflowName, showStatuses=false, preview=false, direction='LR', viewer=false, issueMap=null) {
@@ -1816,54 +1832,49 @@ let modalBackdropClosable = true;
 function resetMaximizedCard(card) {
   card.style.width = "";
   card.style.maxWidth = "";
+  delete card.dataset.lockedLeftWidth;
+  card.closest(".modal")?.classList.remove("modal-fullscreen");
   const layout = card.querySelector(".workflow-editor-layout");
   if (layout) layout.style.gridTemplateColumns = "";
 }
 
-// 最大化时如果示意图宽度不够，就把弹窗加宽（不超过页面宽度），
-// 让 .dag-scroll 不再出现左右滚动条。
+// 全屏时保持左侧表单/详情宽度不变，把多出来的视口宽度全部交给右侧预览图。
 function fitMaximizedCardWidth() {
   const card = document.querySelector("#modal .modal-card");
   if (!card || !card.classList.contains("maximized")) return;
   const layout = card.querySelector(".workflow-editor-layout");
-  const vertical = Boolean(layout?.classList.contains("workflow-editor-vertical"));
-  const limit = Math.max(320, Math.floor(window.innerWidth - 40));
-  if (card.style.width && card.getBoundingClientRect().width > limit + 1) {
-    // 视口变窄时先回到样式表基准宽度，再按内容重新适配。
-    resetMaximizedCard(card);
+  if (!layout) return;
+  const vertical = layout.classList.contains("workflow-editor-vertical");
+  if (!vertical || window.innerWidth <= 900) {
+    layout.style.gridTemplateColumns = "";
+    return;
   }
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const scroller = card.querySelector(".dag-scroll");
-    if (!scroller) return;
-    const overflow = scroller.scrollWidth - scroller.clientWidth;
-    if (overflow <= 1) return;
-    const rect = card.getBoundingClientRect();
-    // 先按当前网格比例记录左右两列宽度，再改卡片宽度，避免左栏跟着变宽。
-    const cols = (vertical && layout)
-      ? getComputedStyle(layout).gridTemplateColumns.split(/\s+/).filter(Boolean).map(parseFloat)
-      : [];
-    const grow = Math.min(overflow, limit - Math.round(rect.width));
-    if (grow <= 0) return;
-    const next = Math.round(rect.width + grow);
-    if (vertical && cols.length > 1) {
-      layout.style.gridTemplateColumns = `${Math.round(cols[0])}px ${Math.round(cols[1] + grow)}px`;
-    }
-    card.style.width = `${next}px`;
-    card.style.maxWidth = `${next}px`;
+  const locked = Number(card.dataset.lockedLeftWidth || 0);
+  if (locked > 0) {
+    const maxLeft = Math.max(320, Math.floor(window.innerWidth * 0.65));
+    layout.style.gridTemplateColumns = `${Math.min(locked, maxLeft)}px minmax(0, 1fr)`;
   }
 }
 
 function toggleModalMaximize() {
   const card = document.querySelector("#modal .modal-card");
   if (!card) return;
-  card.classList.toggle("maximized");
+  const willMaximize = !card.classList.contains("maximized");
+  if (willMaximize) {
+    const layout = card.querySelector(".workflow-editor-layout");
+    if (layout?.classList.contains("workflow-editor-vertical") && layout.children.length > 1) {
+      const leftWidth = Math.round(layout.children[0].getBoundingClientRect().width);
+      if (leftWidth > 0) card.dataset.lockedLeftWidth = String(leftWidth);
+    }
+  }
+  card.classList.toggle("maximized", willMaximize);
+  card.closest(".modal")?.classList.toggle("modal-fullscreen", willMaximize);
   const button = document.getElementById("modalMaximize");
   if (button) {
-    const maximized = card.classList.contains("maximized");
-    button.textContent = maximized ? "⤡" : "⤢";
-    button.title = t(maximized ? "还原" : "最大化");
+    button.textContent = willMaximize ? "⤡" : "⤢";
+    button.title = t(willMaximize ? "退出全屏" : "全屏");
   }
-  if (card.classList.contains("maximized")) fitMaximizedCardWidth();
+  if (willMaximize) fitMaximizedCardWidth();
   else resetMaximizedCard(card);
 }
 function openModal(title, body, closeOnBackdrop=true, size="default") {
@@ -1876,7 +1887,7 @@ function openModal(title, body, closeOnBackdrop=true, size="default") {
   card.classList.remove("form-mode");
   resetMaximizedCard(card);
   const maximizeButton = document.getElementById("modalMaximize");
-  if (maximizeButton) { maximizeButton.textContent = "⤢"; maximizeButton.title = t("最大化"); }
+  if (maximizeButton) { maximizeButton.textContent = "⤢"; maximizeButton.title = t("全屏"); }
   card.classList.toggle("compact-modal-card", size === "compact");
   card.classList.toggle("account-modal-card", size === "account");
   document.getElementById("modalTitle").textContent=title;
