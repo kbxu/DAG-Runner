@@ -2,7 +2,17 @@
 
 # Directed Acyclic Graph (DAG) Runner
 
+![Windows (cmd)](https://img.shields.io/badge/Windows-cmd%20%7C%20PowerShell-0078D6?logo=windows&logoColor=white)
+![Linux](https://img.shields.io/badge/Linux-bash%20%7C%20sh-FCC624?logo=linux&logoColor=black)
+![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
+![License](https://img.shields.io/badge/License-MIT-green.svg)
+
 轻量、跨平台的 Python DAG 工作流运行器：用 YAML 描述任务与依赖，单服务完成定时调度、并行执行、日志监控、告警通知与卫星节点远程分发。
+
+| 运行平台 | 支持状态 | 任务 Shell | 启动与守护 |
+| --- | :---: | --- | --- |
+| **Linux** | ✅ 完整支持 | `bash`（默认）、`sh` | `bash var/start.sh` / Watchdog |
+| **Windows** | ✅ 完整支持 | `cmd`（默认）、`powershell` | `var\start.bat`（CMD） / Watchdog |
 
 ![整体架构](docs/images/architecture.jpg)
 

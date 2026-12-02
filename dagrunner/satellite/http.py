@@ -270,6 +270,43 @@ class SatelliteClient:
         finally:
             connection.close()
 
+    def upload_file(
+        self,
+        path: str,
+        src,
+        *,
+        extra_headers: dict[str, str] | None = None,
+        timeout: float | None = None,
+        ok: tuple[int, ...] = (200,),
+    ) -> dict:
+        """Stream a local binary file to ``path`` via authenticated POST."""
+        with open(src, "rb") as handle:
+            body = handle.read()
+        # Use one-time challenge-response headers directly so bundle uploads work
+        # even when the satellite rejects /register due to version mismatch.
+        headers = self._challenge_headers("POST", path, timeout)
+        if self.version:
+            headers[VERSION_HEADER] = self.version
+        headers["Content-Type"] = "application/octet-stream"
+        headers["Content-Length"] = str(len(body))
+        if extra_headers:
+            headers.update(extra_headers)
+        connection = self._connect(timeout)
+        try:
+            connection.request("POST", path, body=body, headers=headers)
+            response = connection.getresponse()
+            data = response.read()
+            if response.status not in ok:
+                raise SatelliteHttpError(
+                    f"POST {path} failed with {response.status}",
+                    status_code=response.status,
+                    payload=data,
+                    error_code=_error_code(data),
+                )
+            return json.loads(data) if data else {}
+        finally:
+            connection.close()
+
     def open_stream(self, path: str, *, timeout: float | None = None):
         """Open an SSE stream and return (connection, response)."""
         headers = self._authorized_headers("GET", path, timeout)

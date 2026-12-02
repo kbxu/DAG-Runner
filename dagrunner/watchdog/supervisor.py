@@ -26,7 +26,9 @@ from .state import (
     INTENT_RUN,
     INTENT_STOP,
     WatchdogLocked,
+    clear_pending_update,
     get_intent,
+    get_pending_update,
     heartbeat,
     read_state,
     set_intent,
@@ -39,6 +41,7 @@ EXIT_ERROR = 1
 EXIT_LOCKED = 3
 EXIT_PORT_BUSY = 4
 EXIT_DISABLED = 5
+EXIT_SELF_RESTART = 6
 
 VERIFY_TIMEOUT = 20.0
 Process = object  # subprocess.Popen in production, fake in tests
@@ -207,6 +210,8 @@ class Watchdog:
         self._last_restart_notify = 0.0
         self._old_handlers: dict[int, object] = {}
         self._lock_cm = None
+        self._self_restart = False
+        self._allow_reexec = False
 
     def _access_url(self) -> str:
         if self.role == "master":
@@ -233,7 +238,7 @@ class Watchdog:
             self._log(str(exc))
             return EXIT_LOCKED
         try:
-            return self._run_with_lock()
+            code = self._run_with_lock()
         except BaseException as exc:  # noqa: BLE001 - never let the guardian vanish silently
             self._log(f"internal watchdog error: {exc!r}")
             return EXIT_ERROR
@@ -245,6 +250,22 @@ class Watchdog:
                 except Exception:  # noqa: BLE001
                     pass
                 self._lock_cm = None
+        if code == EXIT_SELF_RESTART and os.environ.get("DAGR_RUN_TEE") != "1":
+            if os.name != "nt" and self._allow_reexec:
+                cmd = [
+                    sys.executable,
+                    "-m",
+                    "dagrunner.watchdog",
+                    "--role",
+                    self.role,
+                    "--root",
+                    str(self.root),
+                    "--config",
+                    str(self.settings.config_path),
+                ]
+                self._log("re-executing watchdog in place to load updated code...")
+                os.execv(sys.executable, cmd)
+        return code
 
     def start_once(self) -> int:
         """Launch once, verify, and exit without entering the supervise loop."""
@@ -451,12 +472,14 @@ class Watchdog:
 
     def _run_with_lock(self) -> int:
         self._install_signals()
+        pending = get_pending_update(self.root, self.role)
         update_state(
             self.root,
             self.role,
             watchdog_pid=os.getpid(),
             status="starting",
             intent=INTENT_RUN,
+            self_restart=False,
             version=__version__,
             child_pid=None,
             started_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
@@ -471,7 +494,12 @@ class Watchdog:
             self._log(f"port already in use by a healthy instance ({reason}); aborting")
             update_state(self.root, self.role, status="port_busy")
             return EXIT_PORT_BUSY
-        if not self._spawn_until_ready("initial start"):
+        if pending and pending.get("applied"):
+            if not self._verify_applied_update(pending):
+                if not self._spawn_until_ready("rollback restart"):
+                    update_state(self.root, self.role, status="stopped")
+                    return EXIT_OK if self._stop.is_set() else EXIT_ERROR
+        elif not self._spawn_until_ready("initial start"):
             update_state(self.root, self.role, status="stopped")
             return EXIT_OK if self._stop.is_set() else EXIT_ERROR
         return self._supervise()
@@ -483,6 +511,10 @@ class Watchdog:
             self._tick()
         self._terminator(self._proc)
         self._proc = None
+        if self._self_restart:
+            update_state(self.root, self.role, status="restarting", child_pid=None)
+            self._log("watchdog exiting for self-restart (code=6)")
+            return EXIT_SELF_RESTART
         update_state(self.root, self.role, status="stopped", child_pid=None)
         self._log("service stopped; watchdog exiting")
         return EXIT_OK
@@ -557,26 +589,143 @@ class Watchdog:
             self._stop.set()
             return
         if intent == INTENT_RESTART:
-            set_intent(self.root, self.role, INTENT_RUN)
-            self._restart_count += 1
-            self._consecutive_failures = 0
-            self._tracker.reset()
-            self._last_error = ""
-            self._notify("update_ok", "update finished; restarting service...", force=True)
-            self._spawn_until_ready("update restart")
+            self._handle_planned_restart("update restart")
             return
         self._crash_restart(code)
 
     def _restart_requested(self, proc: Process) -> None:
         self._proc = None
         self._terminator(proc)
-        set_intent(self.root, self.role, INTENT_RUN)
+        self._handle_planned_restart("manual restart")
+
+    def _can_self_restart(self) -> bool:
+        if os.environ.get("DAGR_RUN_TEE") == "1":
+            return True
+        return os.name != "nt" and self._allow_reexec
+
+    def _apply_pending_update_if_any(self) -> dict | None:
+        pending = get_pending_update(self.root, self.role)
+        if not pending or pending.get("applied"):
+            return pending
+        archive = Path(str(pending.get("archive") or ""))
+        if not archive.is_file():
+            self._log(f"pending update archive missing: {archive}; skipping archive apply")
+            clear_pending_update(self.root, self.role)
+            return None
+        from ..package import apply_code_archive
+
+        backup_dir = self.root / "var" / "updates" / f".backup-{self.role}"
+        self._log(f"applying staged update archive: {archive}")
+        try:
+            result = apply_code_archive(
+                archive,
+                self.root,
+                backup_dir=backup_dir,
+                expected_sha256=str(pending.get("sha256") or ""),
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._log(f"failed to apply update archive: {exc}")
+            self._last_error = f"update apply failed: {exc}"
+            clear_pending_update(self.root, self.role)
+            self._notify("update_failed", f"failed to apply update archive: {exc}", force=True)
+            return None
+        updated_pending = {
+            **pending,
+            "applied": True,
+            "backup": str(result.get("backup_dir") or backup_dir),
+            "version": str(result.get("version") or pending.get("version") or ""),
+        }
+        update_state(self.root, self.role, pending_update=updated_pending)
+        self._log(
+            f"update archive applied (version={updated_pending['version']}, "
+            f"dirs={result.get('replaced_dirs')})"
+        )
+        return updated_pending
+
+    def _verify_applied_update(self, pending: dict) -> bool:
+        """Spawn the newly updated child once; roll back on startup failure."""
+        self._log("verifying newly updated service...")
+        self._heartbeat(status="restarting", last_error="update verify")
+        proc: Process | None = None
+        try:
+            proc = self._spawner()
+        except Exception as exc:  # noqa: BLE001
+            self._log(f"failed to spawn updated service: {exc}")
+        if proc is not None and verify_process(
+            proc,
+            probe=self._safe_probe,
+            timeout=VERIFY_TIMEOUT,
+            abort=self._stop.is_set,
+        ):
+            self._proc = proc
+            self._consecutive_failures = 0
+            self._healthy_since = None
+            self._tracker.reset()
+            self._give_up_notified = False
+            clear_pending_update(self.root, self.role)
+            self._heartbeat(
+                status="running",
+                child_pid=proc.pid,
+                consecutive_failures=0,
+                last_error="",
+            )
+            url = self._access_url()
+            url_part = f", {url}" if url else ""
+            self._log(f"updated service verified healthy (pid={proc.pid}{url_part})")
+            return True
+
+        if proc is not None:
+            self._last_exit_code = proc.poll()
+            self._terminator(proc)
+        backup = str(pending.get("backup") or "")
+        rolled_back = False
+        if backup:
+            from ..package import rollback_code_backup
+
+            try:
+                rolled_back = rollback_code_backup(backup, self.root)
+            except Exception as exc:  # noqa: BLE001
+                self._log(f"rollback failed: {exc}")
+        clear_pending_update(self.root, self.role)
+        msg = (
+            "updated service failed health check; rolled back to previous version"
+            if rolled_back
+            else "updated service failed health check; rollback unavailable"
+        )
+        self._last_error = msg
+        self._log(msg)
+        self._notify("update_rollback", msg, force=True)
+        return False
+
+    def _handle_planned_restart(self, reason: str) -> None:
+        state = read_state(self.root, self.role)
+        want_self_restart = bool(state.get("self_restart"))
+        pending = self._apply_pending_update_if_any()
+        if pending and pending.get("applied"):
+            want_self_restart = True
+        update_state(self.root, self.role, intent=INTENT_RUN, self_restart=False)
         self._restart_count += 1
         self._consecutive_failures = 0
         self._tracker.reset()
         self._last_error = ""
-        self._notify("update_ok", "restarting service...", force=True)
-        self._spawn_until_ready("manual restart")
+        if want_self_restart and self._can_self_restart():
+            self._notify("update_ok", "update finished; reloading watchdog and service...", force=True)
+            self._self_restart = True
+            self._stop.set()
+            return
+        if want_self_restart:
+            self._log("self-restart requested without run_tee wrapper; restarting child in place")
+        self._notify(
+            "update_ok",
+            "update finished; restarting service..." if reason == "update restart" else "restarting service...",
+            force=True,
+        )
+        if pending and pending.get("applied"):
+            if self._verify_applied_update(pending):
+                return
+            self._spawn_until_ready("rollback restart")
+            return
+        self._spawn_until_ready(reason)
 
     def _crash_restart(self, code: int | None) -> None:
         self._consecutive_failures += 1

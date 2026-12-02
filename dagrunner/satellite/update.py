@@ -8,7 +8,13 @@ from datetime import datetime
 from pathlib import Path
 
 from ..install import read_state, repo_root, write_state
-from ..package import UpdateError, git_branch_status, git_branch_sync
+from ..package import (
+    UpdateError,
+    git_branch_status,
+    git_branch_sync,
+    inspect_update_archive,
+    sha256_file,
+)
 
 
 def _now() -> str:
@@ -73,7 +79,7 @@ class SatelliteUpdater:
         if require_watchdog:
             from ..watchdog.state import request_restart
 
-            request_restart(self.root, "satellite", pid=os.getpid())
+            request_restart(self.root, "satellite", pid=os.getpid(), self_restart=True)
         write_state(
             {
                 "state": "restarting",
@@ -89,6 +95,63 @@ class SatelliteUpdater:
             "old_sha": result.get("old_sha", ""),
             "new_sha": result.get("new_sha", ""),
             "message": f"已更新到 {str(result.get('new_sha', ''))[:8]}，正在重启",
+        }
+        return {"ok": True, **self.state}
+
+    def stage_bundle(
+        self,
+        archive_path: str | Path,
+        *,
+        expected_sha256: str = "",
+        version: str = "",
+        git_sha: str = "",
+        require_watchdog: bool = True,
+    ) -> dict:
+        """Validate a downloaded/pushed code bundle and queue it for watchdog apply."""
+        archive = Path(archive_path).resolve()
+        if not archive.is_file():
+            raise UpdateError(f"更新包文件不存在：{archive}")
+        actual_sha = sha256_file(archive)
+        if expected_sha256 and actual_sha.lower() != expected_sha256.strip().lower():
+            raise UpdateError(
+                f"更新包 SHA256 校验失败：期望 {expected_sha256[:12]}，实际 {actual_sha[:12]}"
+            )
+        info = inspect_update_archive(archive, current_root=self.root)
+        target_version = str(version or info.get("version") or "").strip()
+        target_sha = str(git_sha or info.get("git_sha") or "").strip()
+        if require_watchdog:
+            from ..watchdog.state import is_active, request_update
+
+            if not is_active(self.root, "satellite"):
+                raise UpdateError("卫星在线更新需要看门狗在线，请先通过 start-satellite 脚本启动")
+            request_update(
+                self.root,
+                "satellite",
+                archive=archive,
+                sha256=actual_sha,
+                version=target_version,
+                git_sha=target_sha,
+                pid=os.getpid(),
+            )
+        write_state(
+            {
+                "state": "restarting",
+                "source": "bundle",
+                "target_version": target_version,
+                "new_sha": target_sha,
+                "sha256": actual_sha,
+                "updated": _now(),
+            },
+            self.root,
+        )
+        label = target_sha[:8] if target_sha else (f"v{target_version}" if target_version else actual_sha[:8])
+        self.state = {
+            "state": "restarting",
+            "updated": True,
+            "version": target_version,
+            "new_sha": target_sha,
+            "sha": target_sha,
+            "message": f"已接收更新包 ({label})，正在由看门狗覆盖并重启",
         }
         return {"ok": True, **self.state}
 

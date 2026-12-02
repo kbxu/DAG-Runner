@@ -935,6 +935,36 @@ def create_app(
             },
         )
 
+    @app.get("/api/satellites/code-bundle")
+    def satellite_code_bundle():
+        _require_admin()
+        from ..package import build_code_bundle
+
+        try:
+            bundle = build_code_bundle(update_service.root)
+        except UpdateError as exc:
+            raise ServiceError(str(exc)) from exc
+        bundle_path = Path(str(bundle["path"]))
+        version = str(bundle.get("version") or __version__)
+        filename = f"dagrunner-v{version}.zip"
+
+        def stream_file():
+            with bundle_path.open("rb") as handle:
+                while True:
+                    chunk = handle.read(65536)
+                    if not chunk:
+                        break
+                    yield chunk
+
+        return Response(
+            stream_file(),
+            mimetype="application/zip",
+            headers={
+                "Content-Disposition": f"attachment; filename={filename}",
+                "Content-Length": str(bundle_path.stat().st_size),
+            },
+        )
+
     @app.get("/api/system/resources")
     def api_system_resources():
         return jsonify(_system_resources_payload(state_dir))
@@ -981,6 +1011,45 @@ def create_app(
     def update_abort():
         _require_admin()
         return jsonify(update_service.abort())
+
+    @app.post("/api/update/upload")
+    def update_upload_archive():
+        _require_admin()
+        uploaded = request.files.get("file")
+        if uploaded is None or not uploaded.filename:
+            raise ServiceError("请选择要上传的更新压缩包（.zip / .tar.gz）")
+        data = uploaded.read()
+        try:
+            info = update_service.stage_uploaded_archive(uploaded.filename, data)
+        except UpdateError as exc:
+            raise ServiceError(str(exc)) from exc
+        return jsonify({"ok": True, **info})
+
+    @app.post("/api/update/apply-archive")
+    def update_apply_archive():
+        _require_admin()
+        payload = request.get_json(silent=True) or {}
+        archive_id = str(payload.get("archive_id", "")).strip()
+        include_master = payload.get("include_master", True)
+        force_downgrade = bool(payload.get("force_downgrade", False))
+        raw_satellites = payload.get("satellites", None)
+        satellites = (
+            [str(alias) for alias in raw_satellites]
+            if isinstance(raw_satellites, list)
+            else None
+        )
+        try:
+            result = update_service.apply_archive(
+                archive_id,
+                include_master=bool(include_master),
+                satellites=satellites,
+                force_downgrade=force_downgrade,
+            )
+        except UpdateError as exc:
+            raise ServiceError(str(exc)) from exc
+        if result.get("restarting"):
+            _schedule_restart()
+        return jsonify({"ok": True, "archive": True, **result})
 
     @app.get("/api/system/overview")
     def api_system_overview():

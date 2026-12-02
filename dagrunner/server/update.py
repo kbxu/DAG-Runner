@@ -20,17 +20,21 @@ import os
 import sys
 import threading
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 
 from .. import __version__
-from ..install import read_state, repo_root, write_state
+from ..install import read_state, repo_root, updates_dir, write_state
+from ..version import is_newer
 from ..package import (
     UpdateError,
+    build_code_bundle,
     git_branch_capability,
     git_branch_status,
     git_branch_sync,
     git_remote_commits_url,
+    inspect_update_archive,
 )
 
 
@@ -63,6 +67,7 @@ class UpdateService:
         self.verify_port = int(verify_port or 0)
         self._lock = threading.RLock()
         self._last_remote_sha = ""
+        self._uploaded_archives: dict[str, dict] = {}
         self._state = read_state(self.root)
         if not isinstance(self._state, dict):
             self._state = {}
@@ -85,6 +90,14 @@ class UpdateService:
         name = str(section.get("name", "main")).strip() or "main"
         return remote, name
 
+    def _is_forward_version_mismatch(self, config) -> bool:
+        """Whether a forward-reachable satellite is offline solely because its version lags master."""
+        url = str(getattr(config, "url", "") or "").strip()
+        agent_ver = str(getattr(config, "agent_version", "") or "").strip()
+        if not url or config.status == "online" or not agent_ver:
+            return False
+        return is_newer(__version__, agent_ver)
+
     def _live_satellites(self, remote_sha: str = "") -> dict[str, dict]:
         effective_remote = str(remote_sha or self._last_remote_sha or "").strip()
         saved_sats = self._state.get("satellites") or {}
@@ -97,6 +110,7 @@ class UpdateService:
         for config in self.database.list_satellites():
             prev = dict(satellites.get(config.alias) or {})
             is_online = config.status == "online"
+            forward_mismatch = self._is_forward_version_mismatch(config)
             try:
                 branch_meta = json.loads(config.branch_info) if config.branch_info else {}
             except (TypeError, ValueError):
@@ -138,7 +152,6 @@ class UpdateService:
             if (
                 is_online
                 and effective_remote
-                and branch_meta.get("available", True)
                 and prev.get("state") not in ("updating", "restarting")
             ):
                 if sat_sha and sat_sha == effective_remote:
@@ -149,9 +162,26 @@ class UpdateService:
                     prev["message"] = (
                         f"当前 {sat_sha[:8]}，远端 {effective_remote[:8]}，可更新"
                         if sat_sha
-                        else f"远端最新 {effective_remote[:8]}，可勾选同步更新"
+                        else f"可由主控打包分发同步至最新 ({effective_remote[:8]})"
                     )
+            elif (
+                is_online
+                and not effective_remote
+                and prev.get("state") not in ("updating", "restarting", "done")
+                and config.agent_version
+                and config.agent_version != __version__
+            ):
+                prev["state"] = "ready"
+                prev["message"] = f"当前 v{config.agent_version}，主控 v{__version__}，可同步更新"
+            elif (
+                forward_mismatch
+                and prev.get("state") not in ("updating", "restarting")
+            ):
+                prev["state"] = "ready"
+                prev["message"] = f"版本落后 (v{config.agent_version} → v{__version__})，可勾选推送更新包"
             prev["online"] = is_online
+            prev["updateable"] = is_online or forward_mismatch
+            prev["version_mismatch"] = forward_mismatch
             if config.agent_version:
                 prev["current_version"] = config.agent_version
             else:
@@ -330,12 +360,24 @@ class UpdateService:
                 if busy:
                     raise UpdateError(f"所选卫星有任务尚未结束，无法更新：{', '.join(busy[:5])}")
 
-            # 2. Trigger selected online satellites to pull and restart.
+            # 2. Build a clean code bundle from master (when available) and distribute
+            #    to selected online satellites.
+            bundle: dict | None = None
+            if (
+                self.satellite_manager is not None
+                and hasattr(self.satellite_manager, "distribute_satellite_bundle")
+                and (self.root / "dagrunner" / "__init__.py").is_file()
+            ):
+                bundle = build_code_bundle(self.root)
+                if hasattr(self.satellite_manager, "set_update_bundle"):
+                    self.satellite_manager.set_update_bundle(bundle)
+
             sat_results = self._update_satellites(
                 remote=remote,
                 branch=name,
                 expected_sha=new_sha if include_master else "",
                 selected=selected_sats,
+                bundle=bundle,
             )
 
             if not include_master:
@@ -360,11 +402,11 @@ class UpdateService:
                     "satellites": sat_results,
                 }
 
-            # 3. Ask the watchdog to restart master immediately after this process exits.
+            # 3. Ask the watchdog to reload itself and restart master immediately after exit.
             if require_watchdog:
                 from ..watchdog.state import request_restart
 
-                request_restart(self.root, "master", pid=os.getpid())
+                request_restart(self.root, "master", pid=os.getpid(), self_restart=True)
 
             self._state = {
                 "state": "restarting",
@@ -386,6 +428,185 @@ class UpdateService:
                 "satellites": sat_results,
             }
 
+    # -- offline archive upload & apply ------------------------------------
+
+    def stage_uploaded_archive(self, filename: str, data: bytes) -> dict:
+        """Persist and validate an uploaded .zip / .tar.gz update archive."""
+        if not data:
+            raise UpdateError("上传的文件为空")
+        lower = str(filename or "").lower()
+        if lower.endswith(".tar.gz"):
+            ext = ".tar.gz"
+        elif lower.endswith(".tgz"):
+            ext = ".tgz"
+        elif lower.endswith(".zip"):
+            ext = ".zip"
+        else:
+            raise UpdateError("仅支持 .zip / .tar.gz / .tgz 格式的更新包")
+
+        archive_id = uuid.uuid4().hex[:12]
+        dest_dir = updates_dir(self.root) / "uploads"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / f"upload_{archive_id}{ext}"
+        dest.write_bytes(data)
+        try:
+            info = inspect_update_archive(dest, current_root=self.root)
+        except Exception:
+            try:
+                dest.unlink()
+            except OSError:
+                pass
+            raise
+
+        with self._lock:
+            self._uploaded_archives[archive_id] = {
+                "archive_id": archive_id,
+                "filename": Path(str(filename)).name,
+                "path": str(dest),
+                **info,
+            }
+            # Keep at most 5 staged uploads on disk.
+            if len(self._uploaded_archives) > 5:
+                oldest = next(iter(self._uploaded_archives))
+                old_entry = self._uploaded_archives.pop(oldest, None)
+                if old_entry and old_entry.get("path"):
+                    try:
+                        Path(old_entry["path"]).unlink()
+                    except OSError:
+                        pass
+            return {
+                "archive_id": archive_id,
+                "filename": Path(str(filename)).name,
+                **info,
+            }
+
+    def apply_archive(
+        self,
+        archive_id: str,
+        *,
+        include_master: bool = True,
+        satellites: list[str] | None = None,
+        force_downgrade: bool = False,
+        require_watchdog: bool = True,
+    ) -> dict:
+        """Apply an uploaded archive to master (via watchdog) and/or distribute to satellites."""
+        with self._lock:
+            if self.active:
+                raise UpdateError(f"已有更新正在进行（{self._state.get('state')}）")
+            entry = self._uploaded_archives.get(str(archive_id or "").strip())
+            if not entry:
+                raise UpdateError("找不到已上传的更新包，请重新上传")
+            archive_path = Path(str(entry["path"]))
+            if not archive_path.is_file():
+                raise UpdateError("上传的更新包已失效，请重新上传")
+
+            selected_sats: set[str] | None = (
+                {str(alias).strip() for alias in satellites if str(alias).strip()}
+                if satellites is not None
+                else None
+            )
+            if not include_master and selected_sats is not None and not selected_sats:
+                raise UpdateError("请至少选择一个更新目标（主控或卫星节点）")
+
+            info = inspect_update_archive(archive_path, current_root=self.root)
+            if include_master and info.get("is_older") and not force_downgrade:
+                raise UpdateError(
+                    f"更新包版本 v{info['version']} 低于当前版本 v{info['current_version']}，"
+                    "如需降级请勾选「允许降级」"
+                )
+
+            if include_master:
+                if require_watchdog:
+                    from ..watchdog.state import is_active
+
+                    if not is_active(self.root, "master"):
+                        raise UpdateError("主控在线更新需要看门狗在线，请先通过 start.sh / start.bat 启动")
+                self._preflight()
+            else:
+                self.database.mark_orphaned_satellite_jobs()
+                busy = [
+                    str(job["job_id"])
+                    for job in self.database.list_satellite_jobs(limit=500)
+                    if job["status"] in ("pending", "running")
+                    and (selected_sats is None or job.get("satellite_alias") in selected_sats)
+                ]
+                if busy:
+                    raise UpdateError(f"所选卫星有任务尚未结束，无法更新：{', '.join(busy[:5])}")
+
+            bundle = {
+                "path": str(archive_path),
+                "version": str(info.get("version") or ""),
+                "git_sha": str(info.get("git_sha") or ""),
+                "sha256": str(info.get("sha256") or ""),
+                "size": int(info.get("size") or 0),
+            }
+            if self.satellite_manager is not None and hasattr(self.satellite_manager, "set_update_bundle"):
+                self.satellite_manager.set_update_bundle(bundle)
+
+            sat_results = self._update_satellites(
+                remote="origin",
+                branch="main",
+                expected_sha=bundle["git_sha"],
+                selected=selected_sats,
+                bundle=bundle,
+            )
+
+            if not include_master:
+                attempted = [
+                    alias
+                    for alias, item in sat_results.items()
+                    if item.get("state") != "skipped"
+                ]
+                if not attempted:
+                    raise UpdateError("没有可更新的在线卫星节点")
+                self._state = {
+                    "state": "done",
+                    "source": "archive",
+                    "started": _now(),
+                    "updated": _now(),
+                    "message": f"已向卫星分发更新包 v{bundle['version']}：{', '.join(attempted)}",
+                    "satellites": sat_results,
+                }
+                self._save()
+                return {
+                    "ok": True,
+                    "restarting": False,
+                    "version": bundle["version"],
+                    "satellites": sat_results,
+                }
+
+            if require_watchdog:
+                from ..watchdog.state import request_update
+
+                request_update(
+                    self.root,
+                    "master",
+                    archive=archive_path,
+                    sha256=bundle["sha256"],
+                    version=bundle["version"],
+                    git_sha=bundle["git_sha"],
+                    pid=os.getpid(),
+                )
+
+            self._state = {
+                "state": "restarting",
+                "source": "archive",
+                "started": _now(),
+                "updated": _now(),
+                "target_version": bundle["version"],
+                "new_sha": bundle["git_sha"],
+                "message": f"已准备离线更新包 v{bundle['version']}，正在由看门狗覆盖并重启",
+                "satellites": sat_results,
+            }
+            self._save()
+            return {
+                "ok": True,
+                "restarting": True,
+                "version": bundle["version"],
+                "sha": bundle["git_sha"],
+                "satellites": sat_results,
+            }
+
     def _update_satellites(
         self,
         *,
@@ -393,6 +614,7 @@ class UpdateService:
         branch: str,
         expected_sha: str,
         selected: set[str] | None = None,
+        bundle: dict | None = None,
     ) -> dict:
         results: dict[str, dict] = {}
         for config in self.database.list_satellites():
@@ -407,7 +629,8 @@ class UpdateService:
                     "message": "未勾选，跳过",
                 }
                 continue
-            if config.status != "online":
+            can_update = config.status == "online" or self._is_forward_version_mismatch(config)
+            if not can_update:
                 results[config.alias] = {
                     **base,
                     "state": "skipped",
@@ -422,12 +645,18 @@ class UpdateService:
                 }
                 continue
             try:
-                reply = self.satellite_manager.sync_satellite_branch(
-                    config.alias,
-                    remote=remote,
-                    branch=branch,
-                    expected_sha=expected_sha,
-                )
+                if bundle is not None and hasattr(self.satellite_manager, "distribute_satellite_bundle"):
+                    reply = self.satellite_manager.distribute_satellite_bundle(
+                        config.alias,
+                        bundle,
+                    )
+                else:
+                    reply = self.satellite_manager.sync_satellite_branch(
+                        config.alias,
+                        remote=remote,
+                        branch=branch,
+                        expected_sha=expected_sha,
+                    )
                 ok = bool(reply.get("ok", True))
                 results[config.alias] = {
                     **base,

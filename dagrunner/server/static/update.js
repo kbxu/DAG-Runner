@@ -3,6 +3,9 @@ let updateStatus = { current_version: "", state: "idle", satellites: {} };
 let updateBranch = null;
 let updateChecking = false;
 let updateApplying = false;
+let updateUploading = false;
+let updateUploadedArchive = null;
+let updateForceDowngrade = false;
 let updateTargetMaster = true;
 let updateTargetMasterTouched = false;
 let updateTargetSatellites = new Set();
@@ -30,12 +33,13 @@ function knownSatellites(status) {
 }
 
 function satelliteSelectable(info) {
-  if (!info || !info.online) return false;
-  if (info.branch && info.branch.available === false) return false;
-  return true;
+  return Boolean(info && (info.online || info.updateable));
 }
 
 function masterCanUpdate() {
+  if (updateUploadedArchive) {
+    return !updateUploadedArchive.is_older || updateForceDowngrade;
+  }
   const info = updateBranch || {};
   return Boolean(
     info.available
@@ -151,22 +155,24 @@ function updateSatelliteRows(satellites, busy) {
     const satShaHtml = satSha
       ? `<span class="mono update-commit-pill" title="${esc(satSha)}">${esc(satSha.slice(0, 8))}</span>`
       : "";
-    const online = info.online ? t("在线") : t("离线");
+    const isMismatch = !info.online && Boolean(info.updateable);
+    const online = info.online ? t("在线") : (isMismatch ? t("版本落后") : t("离线"));
+    const statusCls = info.online ? "online" : (isMismatch ? "error" : "offline");
     const stateName = info.state || "";
     const message = info.message ? `<div class="update-satellite-message">${esc(info.message)}</div>` : "";
-    const branchPill = info.branch
-      ? `<span class="update-sat-cap ${info.branch.available ? "ok" : "no"}" title="${esc(info.branch.reason || "")}">${info.branch.available ? t("支持分支更新") : t("不支持")}</span>`
+    const branchPill = (info.online || isMismatch)
+      ? `<span class="update-sat-cap ok" title="${esc(t("由主控统一打包分发更新，无需卫星端配置 Git"))}">${esc(isMismatch ? t("可推送更新") : t("支持包分发"))}</span>`
       : "";
     const canSelect = satelliteSelectable(info);
     const checked = canSelect && updateTargetSatellites.has(alias);
-    const checkbox = `<label class="update-target-check${canSelect ? "" : " is-disabled"}" title="${canSelect ? esc(t("勾选后同步更新该卫星")) : esc(t("离线或非 git 部署无法在线更新"))}">
+    const checkbox = `<label class="update-target-check${canSelect ? "" : " is-disabled"}" title="${canSelect ? esc(t("勾选后由主控打包分发并更新该卫星")) : esc(t("离线节点上线后若版本不一致将自动更新"))}">
       <input type="checkbox"${checked ? " checked" : ""}${!canSelect || busy ? " disabled" : ""} onchange="toggleUpdateSatellite(${jsArg(alias)}, this.checked)">
       <span class="satellite-row-alias">${esc(alias)}</span>
     </label>`;
     return `<div class="update-satellite-row">
       <div class="update-sat-main">
         ${checkbox}
-        <span class="satellite-status ${info.online ? "online" : "offline"}">${esc(online)}</span>
+        <span class="satellite-status ${statusCls}">${esc(online)}</span>
         <span class="mono update-sat-ver">v${esc(version)}</span>
         ${satShaHtml}
       </div>
@@ -218,10 +224,100 @@ function updateBranchSummary() {
 }
 
 function updateReady() {
-  if (updateChecking || updateApplying || updateStatus?.active) return false;
+  if (updateChecking || updateApplying || updateUploading || updateStatus?.active) return false;
   const wantMaster = updateTargetMaster && masterCanUpdate();
   const wantSats = selectedOnlineSatellites(updateStatus).length > 0;
   return wantMaster || wantSats;
+}
+
+function toggleForceDowngrade(checked) {
+  updateForceDowngrade = Boolean(checked);
+  if (updateModalVisible()) renderUpdateModal();
+}
+
+function clearUploadedArchive() {
+  updateUploadedArchive = null;
+  updateForceDowngrade = false;
+  updateTargetMasterTouched = false;
+  if (updateModalVisible()) renderUpdateModal();
+}
+
+function updateArchiveBoxMarkup(busy) {
+  if (updateUploadedArchive) {
+    const a = updateUploadedArchive;
+    const verText = `v${a.version || "—"}`;
+    const curText = `v${a.current_version || updateStatus?.current_version || "—"}`;
+    const sizeKb = Math.max(1, Math.round((Number(a.size) || 0) / 1024));
+    const downgradeHtml = a.is_older
+      ? `<div class="update-upload-warn">
+          <div>${esc(t("注意：上传包版本（{ver}）低于当前版本（{cur}）。", { ver: verText, cur: curText }))}</div>
+          <label class="update-target-check" style="margin-top:4px;">
+            <input type="checkbox"${updateForceDowngrade ? " checked" : ""}${busy ? " disabled" : ""} onchange="toggleForceDowngrade(this.checked)">
+            <span>${esc(t("允许降级覆盖"))}</span>
+          </label>
+        </div>`
+      : "";
+    const reqWarnHtml = a.requirements_changed
+      ? `<div class="update-upload-warn">${esc(t("检测到 requirements.txt 依赖有变化，离线环境请确认目标机器已安装对应依赖："))} <span class="mono">${esc((a.requirements_diff || []).join("; "))}</span></div>`
+      : "";
+    return `<div class="update-upload-box">
+      <div class="update-upload-head">
+        <span>${esc(t("已就绪的离线更新包"))}</span>
+        <button class="button ghost small" type="button" onclick="clearUploadedArchive()"${busy ? " disabled" : ""}>${esc(t("清除"))}</button>
+      </div>
+      <div class="update-upload-meta">
+        <div><strong class="mono">${esc(a.filename || "")}</strong> · <span class="mono">${esc(verText)}</span> (${sizeKb} KB, ${Number(a.file_count || 0)} ${esc(t("个文件"))})</div>
+        <div class="mono" style="font-size:11px;color:var(--muted);">SHA256: ${esc(String(a.sha256 || "").slice(0, 16))}…</div>
+      </div>
+      ${downgradeHtml}
+      ${reqWarnHtml}
+    </div>`;
+  }
+  return `<div class="update-upload-box">
+    <div class="update-upload-head">
+      <span>${esc(t("离线更新（上传 .zip / .tar.gz 更新包）"))}</span>
+    </div>
+    <div class="update-upload-row">
+      <input id="updateArchiveFile" class="update-upload-input" type="file" accept=".zip,.tar.gz,.tgz"${busy || updateUploading ? " disabled" : ""}>
+      <button class="button ghost small" type="button" onclick="uploadUpdateArchive()"${busy || updateUploading ? " disabled" : ""}>${updateUploading ? esc(t("上传校验中…")) : esc(t("上传更新包"))}</button>
+    </div>
+  </div>`;
+}
+
+async function uploadUpdateArchive() {
+  const input = document.getElementById("updateArchiveFile");
+  const file = input?.files?.[0];
+  if (!file) {
+    toast(t("请先选择一个 .zip 或 .tar.gz 更新包"), true);
+    return;
+  }
+  updateUploading = true;
+  if (updateModalVisible()) renderUpdateModal();
+  try {
+    const form = new FormData();
+    form.append("file", file);
+    const headers = {};
+    if (typeof csrfToken === "function" && csrfToken()) headers["X-CSRF-Token"] = csrfToken();
+    const res = await fetch("/api/update/upload", {
+      method: "POST",
+      body: form,
+      credentials: "same-origin",
+      headers,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    updateUploadedArchive = data;
+    updateForceDowngrade = false;
+    updateTargetMasterTouched = false;
+    toast(t("更新包校验通过：v{ver}", { ver: data.version || "" }));
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    updateUploading = false;
+    if (updateModalVisible()) renderUpdateModal();
+  }
 }
 
 function updatePanelMarkup() {
@@ -277,6 +373,8 @@ function updatePanelMarkup() {
 
     ${data.message ? `<div class="update-notice">${esc(data.message)}</div>` : ""}
 
+    ${updateArchiveBoxMarkup(busy)}
+
     <div class="update-sat-section">
       <div class="update-sat-head">
         <span>${esc(t("卫星节点（勾选需要更新的节点）"))}</span>
@@ -287,7 +385,7 @@ function updatePanelMarkup() {
 
     <div class="update-actions">
       ${data.active ? `<button class="button danger" type="button" onclick="abortUpdate()">${esc(t("中止更新"))}</button>` : ""}
-      <button class="button" type="button" onclick="applyUpdate()"${updateReady() ? "" : " disabled"}>${updateApplying ? esc(t("正在更新…")) : esc(t("立即更新"))}</button>
+      <button class="button" type="button" onclick="applyUpdate()"${updateReady() ? "" : " disabled"}>${updateApplying ? esc(t("正在更新…")) : esc(updateUploadedArchive ? t("应用更新包") : t("立即更新"))}</button>
       <button class="button ghost" type="button" onclick="closeUpdateModal()">${esc(t("关闭"))}</button>
     </div>
   </div>`;
@@ -307,6 +405,8 @@ function renderUpdateModal() {
 function openUpdateSettings() {
   updateBranch = null;
   updateChecking = true;
+  updateUploadedArchive = null;
+  updateForceDowngrade = false;
   updateTargetMasterTouched = false;
   updateTargetSatellitesInit = false;
   renderUpdateModal();
@@ -359,14 +459,56 @@ async function applyUpdate() {
     toast(t("请至少选择一个更新目标"), true);
     return;
   }
-  const target = includeMaster ? (updateStatus?.target_version || updateBranch?.remote_sha || "") : "";
-  const ref = updateBranch?.name || updateStatus?.branch?.configured?.name || "main";
   const parts = [];
   if (includeMaster) parts.push(t("主控（Server）"));
   if (satellites.length) parts.push(`${t("卫星")}（${satellites.join(", ")}）`);
+
+  if (updateUploadedArchive) {
+    const ver = `v${updateUploadedArchive.version || ""}`;
+    const detail = includeMaster
+      ? t("将使用上传的更新包 {ver} 覆盖 {targets} 并由看门狗重启（同时重载看门狗）。", { ver, targets: parts.join(" + ") })
+      : t("将上传的更新包 {ver} 分发给所选卫星（{sats}）并由看门狗覆盖重启，主控保持运行。", { ver, sats: satellites.join(", ") });
+    if (!await confirmDialog(t("应用离线更新包 {ver}？", { ver }), detail, { confirmText: t("确认") })) return;
+    updateApplying = true;
+    if (updateModalVisible()) renderUpdateModal();
+    try {
+      const data = await api("/api/update/apply-archive", {
+        method: "POST",
+        body: JSON.stringify({
+          archive_id: updateUploadedArchive.archive_id,
+          include_master: includeMaster,
+          satellites,
+          force_downgrade: updateForceDowngrade,
+        }),
+      });
+      if (data.ok) {
+        updateUploadedArchive = null;
+        if (data.restarting) {
+          toast(t("已提交离线更新包，正在通过看门狗覆盖并重启…"));
+          setTimeout(() => window.location.reload(), 4000);
+        } else {
+          updateApplying = false;
+          toast(t("已向所选卫星分发更新包"));
+          await refreshUpdateStatus();
+        }
+      } else {
+        updateApplying = false;
+        toast(data.error || t("更新已中止"), true);
+        await refreshUpdateStatus();
+      }
+    } catch (e) {
+      updateApplying = false;
+      if (updateModalVisible()) renderUpdateModal();
+      toast(e.message, true);
+    }
+    return;
+  }
+
+  const target = includeMaster ? (updateStatus?.target_version || updateBranch?.remote_sha || "") : "";
+  const ref = updateBranch?.name || updateStatus?.branch?.configured?.name || "main";
   const detail = includeMaster
-    ? t("将对 {targets} 执行 git pull --ff-only 并通过看门狗重启。", { targets: parts.join(" + ") })
-    : t("仅对所选卫星（{sats}）执行 git pull --ff-only 并重启，主控保持运行不重启。", { sats: satellites.join(", ") });
+    ? t("主控将执行 git pull --ff-only，打包分发给所选卫星，并通过看门狗重启（同时重载看门狗）。")
+    : t("主控将按当前代码打包分发给所选卫星（{sats}）并重启，主控保持运行不重启。", { sats: satellites.join(", ") });
   if (!await confirmDialog(t("同步 {ref} 分支？", { ref }), detail, { confirmText: t("确认") })) return;
   updateApplying = true;
   if (updateModalVisible()) renderUpdateModal();

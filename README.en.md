@@ -2,7 +2,17 @@
 
 # Directed Acyclic Graph (DAG) Runner
 
+![Windows (cmd)](https://img.shields.io/badge/Windows-cmd%20%7C%20PowerShell-0078D6?logo=windows&logoColor=white)
+![Linux](https://img.shields.io/badge/Linux-bash%20%7C%20sh-FCC624?logo=linux&logoColor=black)
+![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
+![License](https://img.shields.io/badge/License-MIT-green.svg)
+
 A lightweight, cross-platform Python DAG workflow runner: define tasks and dependencies in YAML, and let a single service handle scheduling, parallel execution, log monitoring, alerting, and remote satellite dispatch.
+
+| Platform | Support | Task Shell | Launch & Supervision |
+| --- | :---: | --- | --- |
+| **Linux** | ✅ Full | `bash` (default), `sh` | `bash var/start.sh` / Watchdog |
+| **Windows** | ✅ Full | `cmd` (default), `powershell` | `var\start.bat` (CMD) / Watchdog |
 
 ![Architecture Overview](docs/images/architecture.jpg)
 

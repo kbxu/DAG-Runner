@@ -117,6 +117,7 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_ERROR
 
     watchdog = Watchdog(args.role, root, settings)
+    watchdog._allow_reexec = True
     if args.once:
         code = watchdog.start_once()
     else:

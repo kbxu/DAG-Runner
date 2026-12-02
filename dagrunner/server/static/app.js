@@ -1091,7 +1091,7 @@ function renderSatelliteSettings() {
     <div class="satellite-global">
       <div class="satellite-global-head"><strong>${t("加密通信")}</strong><span class="form-hint">${t("主程序与卫星版之间使用 HTTPS 加密通信，并通过共享令牌做挑战-响应认证；首次连接自动固定证书指纹，也可以切换到 pinned 模式填写指纹。")}</span></div>
     </div>
-    <div class="satellite-list-head"><strong>${t("卫星节点")}</strong><button class="button ghost" type="button" onclick="addSatellitePanel()" ${locked ? "disabled" : ""}>＋ ${t("新增卫星")}</button></div>
+    <div class="satellite-list-head"><strong>${t("卫星节点")}</strong><span class="satellite-row-actions"><button class="button ghost" type="button" onclick="downloadSatelliteCodeBundle()" title="${esc(t("按代码白名单打包下载，配合卫星配置文件即可在新机器直接部署"))}">${t("下载代码")}</button><button class="button ghost" type="button" onclick="addSatellitePanel()" ${locked ? "disabled" : ""}>＋ ${t("新增卫星")}</button></span></div>
     <div id="satelliteList" class="satellite-list">${rows}${editingPanel}${empty}</div>
     <button class="button" onclick="closeModal()">${t("关闭")}</button>
   </div>`, false, "compact");
@@ -1197,6 +1197,10 @@ async function deleteSatellitePanelByAlias(alias) {
 
 function downloadSatelliteConfigByAlias(alias) {
   window.location.href = `/api/satellites/${encodeURIComponent(alias)}/config`;
+}
+
+function downloadSatelliteCodeBundle() {
+  window.location.href = "/api/satellites/code-bundle";
 }
 
 function setTopLevelRunner(definition, runner) {

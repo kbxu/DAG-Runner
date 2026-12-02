@@ -42,6 +42,9 @@ from .server import serve_ssl
 from .http import SatelliteClient, SatelliteHttpError
 from .protocol import (
     AGENT_VERSION,
+    BUNDLE_GIT_SHA_HEADER,
+    BUNDLE_SHA256_HEADER,
+    BUNDLE_VERSION_HEADER,
     JOB_CANCELLED,
     JOB_ERROR,
     JOB_FAILED,
@@ -57,12 +60,14 @@ from .protocol import (
     PATH_PING,
     PATH_REGISTER,
     PATH_STREAM,
+    PATH_UPDATE_BUNDLE,
     PATH_UPDATE_REPORT,
     PATH_UPDATE_SYNC,
     ROUTE_JOB,
     ROUTE_JOB_CANCEL,
     SSE_EVENT_CANCEL,
     SSE_EVENT_JOB,
+    SSE_EVENT_UPDATE_BUNDLE,
     SSE_EVENT_UPDATE_SYNC,
     VERSION_MISMATCH,
     JobSpec,
@@ -227,17 +232,78 @@ class SatelliteAgent:
             target=run, daemon=True, name="satellite-update"
         ).start()
 
+    def _incoming_bundle_path(self) -> Path:
+        root = Path.cwd().resolve()
+        dest = root / "var" / "updates" / "incoming_bundle.zip"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        return dest
+
+    def _handle_update_bundle(self, data: str) -> None:
+        try:
+            payload = json.loads(data)
+        except ValueError:
+            payload = {}
+
+        def run() -> None:
+            try:
+                bundle_path = str(payload.get("path") or PATH_UPDATE_BUNDLE)
+                dest = self._incoming_bundle_path()
+                client = self._master_client()
+                client.download(bundle_path, dest, timeout=120.0)
+                result = self._updater().stage_bundle(
+                    dest,
+                    expected_sha256=str(payload.get("sha256") or ""),
+                    version=str(payload.get("version") or ""),
+                    git_sha=str(payload.get("git_sha") or ""),
+                )
+            except Exception as exc:  # noqa: BLE001 - reported back to the master
+                result = {"ok": False, "state": "failed", "message": str(exc)[:300]}
+            self._report_update(result)
+            if result.get("ok") and result.get("updated"):
+                self._mark_updating()
+                schedule_satellite_exit(1.0)
+
+        threading.Thread(
+            target=run, daemon=True, name="satellite-update-bundle"
+        ).start()
+
     def _try_auto_update_on_mismatch(
         self,
         server_version: str = "",
         branch: dict | None = None,
+        *,
+        bundle_available: bool = False,
     ) -> bool:
-        """Auto-pull and restart when reconnecting to a newer master."""
+        """Auto-update and restart when reconnecting to a newer master."""
         if self._auto_update_attempted:
             return False
         if server_version and not is_newer(server_version, AGENT_VERSION):
             return False
         self._auto_update_attempted = True
+        if bundle_available:
+            try:
+                dest = self._incoming_bundle_path()
+                client = self._master_client()
+                client.download(PATH_UPDATE_BUNDLE, dest, timeout=120.0)
+                result = self._updater().stage_bundle(
+                    dest,
+                    version=server_version,
+                    require_watchdog=True,
+                )
+                if result.get("updated"):
+                    print(
+                        f"satellite version mismatch ({AGENT_VERSION} -> {server_version or 'newer'}): "
+                        f"downloaded update bundle, restarting via watchdog",
+                        file=sys.stderr,
+                    )
+                    self._mark_updating()
+                    schedule_satellite_exit(1.0)
+                    return True
+            except Exception as exc:  # noqa: BLE001
+                print(
+                    f"satellite bundle auto-update failed ({exc}); falling back to git pull",
+                    file=sys.stderr,
+                )
         remote = str((branch or {}).get("remote") or "origin")
         name = str((branch or {}).get("name") or "main")
         try:
@@ -369,6 +435,7 @@ class SatelliteAgent:
                         continue
                     server_version = ""
                     branch_cfg: dict | None = None
+                    bundle_available = False
                     if exc.payload:
                         try:
                             body = json.loads(exc.payload)
@@ -376,9 +443,12 @@ class SatelliteAgent:
                                 server_version = str(body.get("server_version") or "")
                                 if isinstance(body.get("branch"), dict):
                                     branch_cfg = body["branch"]
+                                bundle_available = bool(body.get("bundle_available"))
                         except ValueError:
                             pass
-                    if self._try_auto_update_on_mismatch(server_version, branch_cfg):
+                    if self._try_auto_update_on_mismatch(
+                        server_version, branch_cfg, bundle_available=bundle_available
+                    ):
                         return
                     print(
                         f"satellite reverse channel stopped "
@@ -432,6 +502,8 @@ class SatelliteAgent:
                     self._handle_cancel_event(data)
                 elif event == SSE_EVENT_UPDATE_SYNC:
                     self._handle_update_sync(data)
+                elif event == SSE_EVENT_UPDATE_BUNDLE:
+                    self._handle_update_bundle(data)
         finally:
             stop_heartbeat.set()
             try:
@@ -850,6 +922,28 @@ def create_satellite_agent_app(agent: SatelliteAgent) -> Flask:
                 remote=str(payload.get("remote") or "origin"),
                 branch=str(payload.get("branch") or "main"),
                 expected_sha=str(payload.get("expected_sha") or ""),
+            )
+        except Exception as exc:  # noqa: BLE001 - reported back to the master
+            return jsonify({"ok": False, "state": "failed", "message": str(exc)[:300]})
+        if result.get("ok") and result.get("updated"):
+            agent._mark_updating()
+            schedule_satellite_exit(1.0)
+        return jsonify(result)
+
+    @app.post(PATH_UPDATE_BUNDLE)
+    @require_auth
+    def update_bundle():
+        dest = agent._incoming_bundle_path()
+        try:
+            raw = request.get_data(cache=False)
+            if not raw:
+                return jsonify({"ok": False, "state": "failed", "message": "空的更新包"}), 400
+            dest.write_bytes(raw)
+            result = agent._updater().stage_bundle(
+                dest,
+                expected_sha256=request.headers.get(BUNDLE_SHA256_HEADER, ""),
+                version=request.headers.get(BUNDLE_VERSION_HEADER, ""),
+                git_sha=request.headers.get(BUNDLE_GIT_SHA_HEADER, ""),
             )
         except Exception as exc:  # noqa: BLE001 - reported back to the master
             return jsonify({"ok": False, "state": "failed", "message": str(exc)[:300]})

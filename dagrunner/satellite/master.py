@@ -39,6 +39,9 @@ from .crypto import (
 from .http import SatelliteClient, SatelliteHttpError
 from .protocol import (
     AGENT_VERSION,
+    BUNDLE_GIT_SHA_HEADER,
+    BUNDLE_SHA256_HEADER,
+    BUNDLE_VERSION_HEADER,
     JOB_CANCELLED,
     JOB_ERROR,
     JOB_FAILED,
@@ -55,12 +58,14 @@ from .protocol import (
     PATH_PING,
     PATH_REGISTER,
     PATH_STREAM,
+    PATH_UPDATE_BUNDLE,
     PATH_UPDATE_REPORT,
     PATH_UPDATE_SYNC,
     ROUTE_JOB,
     SSE_EVENT_CANCEL,
     SSE_EVENT_JOB,
     SSE_EVENT_PING,
+    SSE_EVENT_UPDATE_BUNDLE,
     SSE_EVENT_UPDATE_SYNC,
     VERSION_MISMATCH,
     JobSpec,
@@ -140,6 +145,8 @@ class SatelliteManager:
         self._streams_lock = Lock()
         self._update_reports: dict[str, dict] = {}
         self._update_events: dict[str, Event] = {}
+        self._update_bundle: dict | None = None
+        self._bundle_lock = Lock()
         self._package_meta: dict[str, dict] = {}
         self._stop = Event()
         self._monitor: threading.Thread | None = None
@@ -330,6 +337,70 @@ class SatelliteManager:
             raise SatelliteError(f"卫星不存在: {alias}")
         client = self._forward_client(config)
         return client.request("POST", PATH_UPDATE_SYNC, json_body=payload)
+
+    def set_update_bundle(self, bundle: dict) -> dict:
+        with self._bundle_lock:
+            self._update_bundle = dict(bundle)
+            return dict(self._update_bundle)
+
+    def get_update_bundle(self, *, rebuild: bool = False) -> dict:
+        with self._bundle_lock:
+            if not rebuild and self._update_bundle:
+                bundle_path = Path(str(self._update_bundle.get("path") or ""))
+                if bundle_path.is_file():
+                    return dict(self._update_bundle)
+            from ..package import build_code_bundle
+
+            bundle = build_code_bundle(self.root)
+            self._update_bundle = dict(bundle)
+            return dict(bundle)
+
+    def distribute_satellite_bundle(
+        self,
+        alias: str,
+        bundle: dict | None = None,
+    ) -> dict:
+        """Distribute a packaged code bundle to a connected satellite and trigger watchdog update."""
+        info = dict(bundle) if bundle else self.get_update_bundle()
+        bundle_path = Path(str(info.get("path") or ""))
+        if not bundle_path.is_file():
+            raise SatelliteError(f"更新包不存在: {bundle_path}")
+        self.set_update_bundle(info)
+
+        stream = self._get_stream(alias)
+        if stream is not None:
+            payload = {
+                "path": PATH_UPDATE_BUNDLE,
+                "version": str(info.get("version") or ""),
+                "sha256": str(info.get("sha256") or ""),
+                "git_sha": str(info.get("git_sha") or ""),
+            }
+            self._update_reports.pop(alias, None)
+            event = Event()
+            self._update_events[alias] = event
+            stream.queue.put(sse_event(SSE_EVENT_UPDATE_BUNDLE, payload))
+            if not event.wait(min(self.update_timeout, 120.0)):
+                raise SatelliteError("卫星更新包分发响应超时")
+            report = self._update_reports.get(alias) or {}
+            if not report.get("ok", False):
+                raise SatelliteError(str(report.get("message") or "卫星更新失败"))
+            return report
+
+        config = self.database.get_satellite(alias)
+        if config is None:
+            raise SatelliteError(f"卫星不存在: {alias}")
+        client = self._forward_client(config)
+        extra_headers = {
+            BUNDLE_SHA256_HEADER: str(info.get("sha256") or ""),
+            BUNDLE_VERSION_HEADER: str(info.get("version") or ""),
+            BUNDLE_GIT_SHA_HEADER: str(info.get("git_sha") or ""),
+        }
+        return client.upload_file(
+            PATH_UPDATE_BUNDLE,
+            bundle_path,
+            extra_headers=extra_headers,
+            timeout=min(self.update_timeout, 120.0),
+        )
 
     def report_update(self, alias: str, payload: dict) -> dict:
         self._update_reports[alias] = dict(payload)
@@ -654,13 +725,20 @@ class SatelliteManager:
                 self.database.set_satellite_status(
                     config.alias,
                     "offline",
+                    last_seen=local_now(),
                     last_error=self.version_mismatch_message(remote_version),
+                    platform=str(payload.get("platform", "") or ""),
+                    hostname=str(payload.get("hostname", "") or ""),
+                    agent_version=remote_version,
                 )
             else:
                 self.database.set_satellite_status(
                     config.alias,
                     "online",
+                    last_seen=local_now(),
                     platform=str(payload.get("platform", "") or ""),
+                    hostname=str(payload.get("hostname", "") or ""),
+                    agent_version=remote_version or self.agent_version,
                 )
 
     def _cleanup_jobs(self) -> None:
@@ -750,6 +828,7 @@ def create_satellite_master_app(manager: SatelliteManager) -> Flask:
                     "server_version": manager.agent_version,
                     "agent_version": agent_version,
                     "branch": getattr(manager, "branch_config", {"remote": "origin", "name": "main"}),
+                    "bundle_available": True,
                 }
             ), 409
         manager.database.set_satellite_status(
@@ -865,5 +944,35 @@ def create_satellite_master_app(manager: SatelliteManager) -> Flask:
         alias = request.headers.get(ALIAS_HEADER, "")
         payload = request.get_json(silent=True) or {}
         return jsonify(manager.report_update(alias, payload))
+
+    @app.get(PATH_UPDATE_BUNDLE)
+    @require_auth
+    def update_bundle_download():
+        try:
+            bundle = manager.get_update_bundle()
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"ok": False, "error": f"failed to prepare update bundle: {exc}"}), 500
+        bundle_path = Path(str(bundle["path"]))
+        if not bundle_path.is_file():
+            return jsonify({"ok": False, "error": "update bundle not found"}), 404
+
+        def stream_file():
+            with bundle_path.open("rb") as handle:
+                while True:
+                    chunk = handle.read(65536)
+                    if not chunk:
+                        break
+                    yield chunk
+
+        return Response(
+            stream_file(),
+            mimetype="application/zip",
+            headers={
+                "Content-Disposition": "attachment; filename=dagrunner-bundle.zip",
+                BUNDLE_SHA256_HEADER: str(bundle.get("sha256") or ""),
+                BUNDLE_VERSION_HEADER: str(bundle.get("version") or ""),
+                BUNDLE_GIT_SHA_HEADER: str(bundle.get("git_sha") or ""),
+            },
+        )
 
     return app

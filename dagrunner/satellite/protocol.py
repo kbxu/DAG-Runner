@@ -44,9 +44,14 @@ PATH_JOB_CHUNKS = f"{SATELLITE_API_PREFIX}/jobs/{{job_id}}/chunks"
 PATH_JOB_RESULT = f"{SATELLITE_API_PREFIX}/jobs/{{job_id}}/result"
 PATH_JOB_CANCEL = f"{SATELLITE_API_PREFIX}/jobs/{{job_id}}/cancel"
 PATH_UPDATE_SYNC = f"{SATELLITE_API_PREFIX}/update/sync"
+PATH_UPDATE_BUNDLE = f"{SATELLITE_API_PREFIX}/update/bundle"
 PATH_UPDATE_REPORT = f"{SATELLITE_API_PREFIX}/update/report"
 ROUTE_JOB = f"{SATELLITE_API_PREFIX}/jobs/<job_id>"
 ROUTE_JOB_CANCEL = f"{SATELLITE_API_PREFIX}/jobs/<job_id>/cancel"
+
+BUNDLE_SHA256_HEADER = "X-DAGRunner-Bundle-Sha256"
+BUNDLE_VERSION_HEADER = "X-DAGRunner-Bundle-Version"
+BUNDLE_GIT_SHA_HEADER = "X-DAGRunner-Bundle-Git-Sha"
 
 JOB_PENDING = "pending"
 JOB_RUNNING = "running"
@@ -63,6 +68,7 @@ SSE_EVENT_JOB = "job"
 SSE_EVENT_CANCEL = "cancel"
 SSE_EVENT_PING = "ping"
 SSE_EVENT_UPDATE_SYNC = "update_sync"
+SSE_EVENT_UPDATE_BUNDLE = "update_bundle"
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_.-]+$")
 

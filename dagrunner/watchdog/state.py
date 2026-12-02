@@ -109,9 +109,59 @@ def request_stop(root: str | Path, role: str, *, pid: int | None = None) -> None
     set_intent(root, role, INTENT_STOP, pid=pid)
 
 
-def request_restart(root: str | Path, role: str, *, pid: int | None = None) -> None:
-    """Tell the watchdog to immediately restart the child after it exits."""
-    set_intent(root, role, INTENT_RESTART, pid=pid)
+def request_restart(
+    root: str | Path,
+    role: str,
+    *,
+    pid: int | None = None,
+    self_restart: bool = False,
+) -> None:
+    """Tell the watchdog to immediately restart the child after it exits.
+
+    When ``self_restart`` is True, the watchdog also reloads itself before
+    spawning the new child process so updated watchdog code takes effect.
+    """
+    fields: dict[str, object] = {"intent": INTENT_RESTART, "self_restart": bool(self_restart)}
+    if pid is not None:
+        fields["intent_pid"] = int(pid)
+    update_state(root, role, **fields)
+
+
+def request_update(
+    root: str | Path,
+    role: str,
+    *,
+    archive: str | Path,
+    sha256: str = "",
+    version: str = "",
+    git_sha: str = "",
+    pid: int | None = None,
+) -> None:
+    """Queue a staged code archive for the watchdog to apply on child exit."""
+    fields: dict[str, object] = {
+        "intent": INTENT_RESTART,
+        "self_restart": True,
+        "pending_update": {
+            "archive": str(Path(archive).resolve()),
+            "sha256": str(sha256 or "").strip(),
+            "version": str(version or "").strip(),
+            "git_sha": str(git_sha or "").strip(),
+            "applied": False,
+            "backup": "",
+        },
+    }
+    if pid is not None:
+        fields["intent_pid"] = int(pid)
+    update_state(root, role, **fields)
+
+
+def get_pending_update(root: str | Path, role: str) -> dict | None:
+    pending = read_state(root, role).get("pending_update")
+    return dict(pending) if isinstance(pending, dict) and pending else None
+
+
+def clear_pending_update(root: str | Path, role: str) -> None:
+    update_state(root, role, pending_update=None)
 
 
 def heartbeat(root: str | Path, role: str, **fields: object) -> dict:
