@@ -268,25 +268,30 @@ class SatelliteManager:
             raise SatelliteError(f"satellite {alias!r} not found")
         started = time.monotonic()
         if self._get_stream(alias) is not None:
+            self.database.set_satellite_status(alias, "online", last_seen=local_now())
             return {
                 "reachable": True,
                 "mode": "reverse",
                 "latency_ms": int((time.monotonic() - started) * 1000),
             }
         if not config.url:
+            message = "未配置 URL，且没有反向连接"
+            self.database.set_satellite_status(alias, "offline", last_error=message)
             return {
                 "reachable": False,
-                "mode": "forward",
-                "error_message": "未配置 URL，且没有反向连接",
+                "mode": "reverse" if config.mode == "reverse" else "forward",
+                "error_message": message,
             }
         try:
             client = self._forward_client(config)
             client.request("GET", PATH_PING, timeout=10)
         except Exception as exc:
+            message = str(exc)[:500]
+            self.database.set_satellite_status(alias, "offline", last_error=message)
             return {
                 "reachable": False,
                 "mode": "forward",
-                "error_message": str(exc)[:500],
+                "error_message": message,
             }
         try:
             payload = client.request(
@@ -296,11 +301,29 @@ class SatelliteManager:
             payload = {}
         remote_version = str(payload.get("version", "") or "")
         if remote_version and remote_version != self.agent_version:
+            message = self.version_mismatch_message(remote_version)
+            self.database.set_satellite_status(
+                alias,
+                "offline",
+                last_seen=local_now(),
+                last_error=message,
+                platform=str(payload.get("platform", "") or ""),
+                hostname=str(payload.get("hostname", "") or ""),
+                agent_version=remote_version,
+            )
             return {
                 "reachable": False,
                 "mode": "forward",
-                "error_message": self.version_mismatch_message(remote_version),
+                "error_message": message,
             }
+        self.database.set_satellite_status(
+            alias,
+            "online",
+            last_seen=local_now(),
+            platform=str(payload.get("platform", "") or ""),
+            hostname=str(payload.get("hostname", "") or ""),
+            agent_version=remote_version or self.agent_version,
+        )
         return {
             "reachable": True,
             "mode": "forward",
@@ -755,7 +778,8 @@ class SatelliteManager:
             state = self._streams.get(alias)
             if state is not None:
                 state.last_seen = time.monotonic()
-        self.database.set_satellite_status(alias, "online", last_seen=local_now())
+        if state is not None:
+            self.database.set_satellite_status(alias, "online", last_seen=local_now())
 
     # ------------------------------------------------------------------
     # Monitoring
@@ -770,18 +794,47 @@ class SatelliteManager:
             self._check_forward_satellites()
             self._cleanup_jobs()
 
+    @staticmethod
+    def _last_seen_age_seconds(last_seen: str | None) -> float | None:
+        if not last_seen:
+            return None
+        try:
+            parsed = datetime.fromisoformat(str(last_seen))
+        except ValueError:
+            return None
+        now = datetime.now().astimezone()
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=now.tzinfo)
+        return (now - parsed).total_seconds()
+
     def _check_streams(self) -> None:
         now = time.monotonic()
         stale: list[_StreamState] = []
         with self._streams_lock:
-            for state in self._streams.values():
+            for alias, state in list(self._streams.items()):
                 if now - state.last_seen > STREAM_STALE_SECONDS:
                     stale.append(state)
+                    del self._streams[alias]
         for state in stale:
             state.queue.put(STREAM_CLOSE)
             self.database.set_satellite_status(
                 state.alias, "offline", last_error="heartbeat timeout"
             )
+        # Reconcile reverse-only / no-URL satellites that remain marked online in
+        # the database without an active SSE stream (for example after a master
+        # restart or an abrupt satellite shutdown).
+        for config in self.database.list_satellites():
+            if config.status != "online":
+                continue
+            if config.mode != "reverse" and config.url:
+                continue
+            if self._get_stream(config.alias) is not None:
+                continue
+            age = self._last_seen_age_seconds(config.last_seen)
+            if age is None or age > 15:
+                self.database.set_satellite_status(
+                    config.alias, "offline", last_error="stream disconnected"
+                )
 
     def _check_forward_satellites(self) -> None:
         for config in self.database.list_satellites():

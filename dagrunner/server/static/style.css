@@ -571,7 +571,10 @@ details.rv-log-box[open] > .rv-log-head .tf-head-caret { transform: rotate(90deg
 .dag-meta { margin-top: 7px; color: #475467; }
 .dag-meta b { display: inline-block; width: 48px; }
 .dag-meta code { color: #344054; font-family: "Cascadia Code", Consolas, monospace; white-space: pre-wrap; }
-.toast { position: fixed; z-index: 30; right: 24px; bottom: 24px; max-width: 420px; padding: 11px 15px; color: white; border-radius: 7px; background: #182230; box-shadow: 0 6px 24px #0003; }
+.toast { position: fixed; z-index: 60; top: 18px; left: 50%; transform: translateX(-50%); display: flex; align-items: flex-start; gap: 10px; max-width: min(640px, calc(100vw - 32px)); padding: 10px 14px; color: white; border-radius: 8px; background: #182230; box-shadow: 0 8px 28px #0004; line-height: 1.45; user-select: text; cursor: text; }
+.toast-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; word-break: break-word; white-space: pre-wrap; user-select: text; }
+.toast-close { flex: 0 0 auto; border: 0; background: transparent; color: rgba(255, 255, 255, 0.72); font-size: 16px; line-height: 1; padding: 1px 4px; margin: -1px -4px -1px 0; cursor: pointer; user-select: none; border-radius: 4px; }
+.toast-close:hover { color: #fff; background: rgba(255, 255, 255, 0.14); }
 .satellite-dot { display: inline-block; width: 8px; height: 8px; margin-left: 6px; border-radius: 50%; vertical-align: middle; }
 .satellite-dot.ok { background: #58e6a9; box-shadow: 0 0 0 3px #58e6a925; }
 .satellite-dot.warn { background: #fdb022; box-shadow: 0 0 0 3px #fdb0222d; }
@@ -702,7 +705,7 @@ details.rv-log-box[open] > .rv-log-head .tf-head-caret { transform: rotate(90deg
   .log-modal .modal-body { max-height: none; }
   .log-modal-body { max-height: none; }
   .confirm-card { width: 100%; }
-  .toast { right: 12px; bottom: 12px; left: 12px; max-width: none; }
+  .toast { top: 10px; right: 12px; bottom: auto; left: 12px; transform: none; max-width: none; }
   .yaml-editor { height: min(420px, 56vh); min-height: 260px; }
   .workflow-editor-footer { position: sticky; bottom: 0; margin-top: 10px; padding: 8px 0; background: var(--paper); box-shadow: 0 -8px 16px -12px #17324d55; }
   .schedule-popover { min-width: 0; width: auto; max-width: calc(100vw - 16px); }

@@ -1903,7 +1903,34 @@ function closeModal() { disposeWorkflowViewer(); disposeWorkflowEditor(); closeL
 function closeModalFromBackdrop(event) { if (event.target.id === "modal" && modalBackdropClosable) closeModal(); }
 function closeLogModal() { logState = null; setLogStatus(""); document.getElementById("logModal").classList.add("hidden"); }
 function closeLogModalFromBackdrop(event) { if (event.target.id === "logModal") closeLogModal(); }
-let toastTimer; function toast(message, error=false) { const box=document.getElementById("toast"); box.textContent=message; box.style.background=error?"#b42318":"#182230"; box.classList.remove("hidden"); clearTimeout(toastTimer); toastTimer=setTimeout(()=>box.classList.add("hidden"),4000); }
+let toastTimer;
+let toastHovered = false;
+function _scheduleToastHide(box, delay = 4000) {
+  clearTimeout(toastTimer);
+  if (toastHovered) return;
+  toastTimer = setTimeout(() => {
+    if (!toastHovered) box.classList.add("hidden");
+  }, delay);
+}
+function toast(message, error=false) {
+  const box = document.getElementById("toast");
+  if (!box) return;
+  if (!box.dataset.toastBound) {
+    box.dataset.toastBound = "1";
+    box.addEventListener("mouseenter", () => {
+      toastHovered = true;
+      clearTimeout(toastTimer);
+    });
+    box.addEventListener("mouseleave", () => {
+      toastHovered = false;
+      if (!box.classList.contains("hidden")) _scheduleToastHide(box, 2000);
+    });
+  }
+  box.innerHTML = `<span class="toast-text">${esc(message)}</span><button type="button" class="toast-close" aria-label="${esc(t("关闭"))}" onclick="document.getElementById('toast')?.classList.add('hidden')">×</button>`;
+  box.style.background = error ? "#b42318" : "#182230";
+  box.classList.remove("hidden");
+  _scheduleToastHide(box, error ? 5000 : 4000);
+}
 
 window.addEventListener("dagrunner-language-change", () => {
   const previousState = serviceState;

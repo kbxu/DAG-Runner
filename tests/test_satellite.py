@@ -951,14 +951,42 @@ class SatelliteManagementApiTests(unittest.TestCase):
         self.assertEqual(stored["runner"], "local")
 
     def test_test_endpoint_reports_unreachable(self) -> None:
+        self.app.extensions["satellite_manager"] = SatelliteManager(self.database)
         self.client.put(
             "/api/satellites/sat-01",
             json={"mode": "forward", "url": "https://127.0.0.1:1"},
         )
+        self.database.set_satellite_status("sat-01", "online")
         response = self.client.post("/api/satellites/sat-01/test")
         self.assertEqual(response.status_code, 200)
         payload = response.get_json()
         self.assertFalse(payload["reachable"])
+        self.assertEqual(self.database.get_satellite("sat-01").status, "offline")
+
+    def test_test_endpoint_marks_reverse_satellite_offline_without_stream(self) -> None:
+        self.app.extensions["satellite_manager"] = SatelliteManager(self.database)
+        self.client.put(
+            "/api/satellites/sat-rev",
+            json={"mode": "reverse", "url": ""},
+        )
+        self.database.set_satellite_status("sat-rev", "online")
+        response = self.client.post("/api/satellites/sat-rev/test")
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertFalse(payload["reachable"])
+        self.assertEqual(self.database.get_satellite("sat-rev").status, "offline")
+
+    def test_check_streams_marks_stale_online_reverse_satellite_offline(self) -> None:
+        manager = SatelliteManager(self.database)
+        self.client.put(
+            "/api/satellites/sat-stale",
+            json={"mode": "reverse", "url": ""},
+        )
+        self.database.set_satellite_status(
+            "sat-stale", "online", last_seen="2020-01-01T00:00:00+08:00"
+        )
+        manager._check_streams()
+        self.assertEqual(self.database.get_satellite("sat-stale").status, "offline")
 
 
 def sys_executable() -> str:
