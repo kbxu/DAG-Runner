@@ -216,7 +216,7 @@ function updateSatelliteRows(satellites, busy) {
       checkTitle = t("待检测：请先点击「检查卫星一致性」");
     }
     const checkbox = `<label class="update-target-check${canSelect ? "" : " is-disabled"}" title="${esc(checkTitle)}">
-      <input type="checkbox"${checked ? " checked" : ""}${!canSelect || busy ? " disabled" : ""} onchange="toggleUpdateSatellite(${jsArg(alias)}, this.checked)">
+      <input type="checkbox"${checked ? " checked" : ""}${!canSelect || busy ? " disabled" : ""} onchange='toggleUpdateSatellite(${jsArg(alias)}, this.checked)'>
       <span class="satellite-row-alias">${esc(alias)}</span>
     </label>`;
     return `<div class="update-satellite-row">
