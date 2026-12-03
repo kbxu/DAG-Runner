@@ -106,6 +106,11 @@ class UpdateService:
 
     def _live_satellites(self, remote_sha: str = "") -> dict[str, dict]:
         effective_remote = str(remote_sha or self._last_remote_sha or "").strip()
+        if not self._master_code_hash:
+            try:
+                self._master_code_hash = compute_code_hash(self.root)
+            except Exception:  # noqa: BLE001
+                pass
         master_hash = self._master_code_hash
         saved_sats = self._state.get("satellites") or {}
         satellites: dict[str, dict] = {
@@ -127,18 +132,35 @@ class UpdateService:
             reported_sha = str(branch_meta.get("local_sha") or "").strip()
             target_sha = str(prev.get("sha") or "").strip()
             sat_sha = reported_sha or target_sha
+            reported_code_hash = str(branch_meta.get("code_hash") or "").strip()
             checked = self._checked_satellite_hashes.get(config.alias)
+            # If the satellite re-registered with a fresh code_hash different from
+            # the cached check result, update the cache immediately so the UI does
+            # not stay stuck on a stale "mismatch" badge after restart.
+            if reported_code_hash and (
+                checked is None or str(checked.get("code_hash") or "") != reported_code_hash
+            ):
+                if master_hash:
+                    checked = {
+                        "code_hash": reported_code_hash,
+                        "version": config.agent_version or "",
+                        "matched": reported_code_hash == master_hash,
+                        "error": "",
+                        "checked_at": _now(),
+                    }
+                    self._checked_satellite_hashes[config.alias] = checked
             sat_code_hash = str(
-                (checked or {}).get("code_hash")
-                or branch_meta.get("code_hash")
+                reported_code_hash
+                or (checked or {}).get("code_hash")
                 or ""
             ).strip()
-            # 卫星完成重启并带着目标提交重新注册上线后，结束「重启中」状态并持久化。
+            # 卫星完成重启并带着目标提交/新哈希重新注册上线后，结束「重启中」状态并持久化。
             if is_online and prev.get("state") in ("updating", "restarting"):
                 sha_matched = bool(reported_sha and target_sha and reported_sha == target_sha)
                 hash_matched = bool(sat_code_hash and master_hash and sat_code_hash == master_hash)
                 reconnected_after = bool(
                     not target_sha
+                    and not (reported_code_hash and master_hash)
                     and config.last_seen
                     and prev.get("updated")
                     and str(config.last_seen) > str(prev.get("updated"))
@@ -146,9 +168,13 @@ class UpdateService:
                 if sha_matched or hash_matched or reconnected_after:
                     prev["state"] = "done"
                     prev["message"] = (
-                        f"已更新到 {reported_sha[:8]}"
-                        if reported_sha
-                        else (f"代码已同步 ({sat_code_hash[:8]})" if sat_code_hash else "已完成重启")
+                        f"代码已同步 ({sat_code_hash[:8]})"
+                        if hash_matched
+                        else (
+                            f"已更新到 {reported_sha[:8]}"
+                            if reported_sha
+                            else "已完成重启"
+                        )
                     )
                     prev["updated"] = _now()
                     if isinstance(self._state.get("satellites"), dict) and config.alias in self._state["satellites"]:
@@ -772,6 +798,8 @@ class UpdateService:
                         expected_sha=expected_sha,
                     )
                 ok = bool(reply.get("ok", True))
+                if ok:
+                    self._checked_satellite_hashes.pop(config.alias, None)
                 results[config.alias] = {
                     **base,
                     "state": str(reply.get("state") or ("restarting" if ok else "failed")),

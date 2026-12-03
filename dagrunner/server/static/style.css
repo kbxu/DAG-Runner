@@ -734,7 +734,8 @@ details.rv-log-box[open] > .rv-log-head .tf-head-caret { transform: rotate(90deg
 .update-panel { display: flex; flex-direction: column; gap: 12px; }
 .update-hero { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-soft); }
 .update-hero-left { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.update-hero-label { font-size: 11px; color: var(--muted); font-weight: 600; }
+.update-hero-right { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; flex-shrink: 0; }
+.update-hero-label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink); font-weight: 700; }
 .update-hero-ver-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .update-hero-ver { font-size: 18px; color: var(--navy); letter-spacing: -.01em; }
 .update-hero-ref { font-size: 11px; color: var(--muted); }
@@ -761,7 +762,8 @@ details.rv-log-box[open] > .rv-log-head .tf-head-caret { transform: rotate(90deg
 .update-diff-card.tone-error .update-diff-title { color: #b42318; }
 .update-notice { padding: 8px 10px; border-radius: 7px; border: 1px solid #fedf89; background: #fffaeb; color: #b54708; font-size: 11.5px; }
 .update-sat-section { border: 1px solid var(--line); border-radius: 9px; overflow: hidden; background: var(--paper); }
-.update-sat-head { display: flex; align-items: center; gap: 6px; padding: 7px 11px; background: var(--surface-soft); border-bottom: 1px solid var(--line); font-size: 11.5px; font-weight: 700; color: var(--ink); }
+.update-sat-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; padding: 7px 11px; background: var(--surface-soft); border-bottom: 1px solid var(--line); font-size: 11.5px; font-weight: 700; color: var(--ink); }
+.update-sat-head-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .update-satellites { display: flex; flex-direction: column; }
 .update-sat-empty { padding: 14px 12px; text-align: center; color: var(--muted); font-size: 12px; }
 .update-satellite-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; padding: 8px 11px; border-top: 1px solid var(--line); font-size: 12px; }
