@@ -248,13 +248,17 @@ function updateBranchSummary() {
   if (!info || !Object.keys(info).length) {
     return updateStatus?.branch?.available
       ? { tone: "checking", title: t("等待检查远端分支"), detail: branchRefText() }
-      : { tone: "error", title: t("不支持在线更新"), detail: t("非 git 仓库部署（发布包安装请手动替换代码）") };
+      : { tone: "warn", title: t("非 git 仓库部署（不支持 git 在线拉取）"), detail: t("可通过下方上传 .zip / .tar.gz 更新包升级主控或卫星") };
   }
   if (!info.available) {
-    const detail = info.reason === "not_git"
-      ? t("非 git 仓库部署（发布包安装请手动替换代码）")
-      : (info.reason || "unknown");
-    return { tone: "error", title: t("不支持在线更新"), detail };
+    if (info.reason === "not_git") {
+      return {
+        tone: "warn",
+        title: t("非 git 仓库部署（不支持 git 在线拉取）"),
+        detail: t("可通过下方上传 .zip / .tar.gz 更新包升级主控或卫星"),
+      };
+    }
+    return { tone: "error", title: t("分支检查失败"), detail: info.reason || "unknown" };
   }
   if (info.dirty) {
     return { tone: "warn", title: t("工作区有未提交改动，无法更新主控"), detail: t("请先提交或清理本地改动后再试（仍可单独勾选更新卫星）") };
