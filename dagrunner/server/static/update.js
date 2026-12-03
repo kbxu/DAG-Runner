@@ -11,6 +11,8 @@ let updateTargetMaster = true;
 let updateTargetMasterTouched = false;
 let updateTargetSatellites = new Set();
 let updateTargetSatellitesInit = false;
+let updateTargetSatellitesTouched = false;
+let lastUpdatePanelMarkup = "";
 
 function knownSatellites(status) {
   const merged = {};
@@ -19,15 +21,17 @@ function knownSatellites(status) {
   }
   for (const config of (typeof satelliteConfigs !== "undefined" ? satelliteConfigs : [])) {
     const prev = merged[config.alias] || {};
-    const isOnline = config.status?.status === "online";
+    const isOnline = typeof prev.online === "boolean"
+      ? prev.online
+      : (config.status?.status === "online");
     const staleOfflineSkip = isOnline && prev.state === "skipped" && !prev.online;
     merged[config.alias] = {
       ...prev,
-      current_version: config.status?.agent_version || prev.current_version || "",
+      current_version: prev.current_version || config.status?.agent_version || "",
       online: isOnline,
       state: staleOfflineSkip ? "" : (prev.state || ""),
       message: staleOfflineSkip ? "" : (prev.message || ""),
-      branch: config.status?.branch || prev.branch || null,
+      branch: prev.branch || config.status?.branch || null,
     };
   }
   return merged;
@@ -87,6 +91,7 @@ function toggleUpdateMaster(checked) {
 }
 
 function toggleUpdateSatellite(alias, checked) {
+  updateTargetSatellitesTouched = true;
   if (checked) updateTargetSatellites.add(alias);
   else updateTargetSatellites.delete(alias);
   if (updateModalVisible()) renderUpdateModal();
@@ -113,7 +118,8 @@ function updateModalVisible() {
     && !modal.classList.contains("hidden");
 }
 
-async function refreshUpdateStatus() {
+async function refreshUpdateStatus(force = false) {
+  if (!force && (updateChecking || updateCheckingSatellites)) return;
   try {
     let data;
     if (state.auth?.is_admin) {
@@ -409,29 +415,31 @@ function updatePanelMarkup() {
 function renderUpdateModal() {
   const existing = document.getElementById("updatePanel");
   const modal = document.getElementById("modal");
+  const markup = updatePanelMarkup();
   if (existing && modal && !modal.classList.contains("hidden")) {
-    existing.outerHTML = updatePanelMarkup();
     modalBackdropClosable = !Boolean(updateStatus?.active || updateApplying);
+    if (markup === lastUpdatePanelMarkup) return;
+    lastUpdatePanelMarkup = markup;
+    existing.outerHTML = markup;
     return;
   }
-  openModal(t("版本与更新"), updatePanelMarkup(), !Boolean(updateStatus?.active || updateApplying), "compact");
+  lastUpdatePanelMarkup = markup;
+  openModal(t("版本与更新"), markup, !Boolean(updateStatus?.active || updateApplying), "compact");
 }
 
-function openUpdateSettings() {
+async function openUpdateSettings() {
   updateBranch = null;
   updateChecking = true;
   updateUploadedArchive = null;
   updateForceDowngrade = false;
   updateTargetMasterTouched = false;
   updateTargetSatellitesInit = false;
+  updateTargetSatellitesTouched = false;
+  lastUpdatePanelMarkup = "";
   renderUpdateModal();
-  if (typeof loadSatellites === "function") {
-    Promise.resolve(loadSatellites()).then(() => {
-      if (updateModalVisible()) renderUpdateModal();
-    });
-  }
-  refreshUpdateStatus();
-  checkBranchUpdate(false);
+  await refreshUpdateStatus(true);
+  if (!updateModalVisible()) return;
+  await checkBranchUpdate(false);
 }
 
 function closeUpdateModal() {
@@ -454,7 +462,11 @@ async function checkSatellitesConsistency() {
     const mismatched = Object.entries(data.satellites || {})
       .filter(([, info]) => satelliteSelectable(info) && info.hash_matched === false)
       .map(([alias]) => alias);
-    updateTargetSatellites = new Set(mismatched);
+    if (!updateTargetSatellitesTouched) {
+      updateTargetSatellites = new Set(mismatched);
+    } else {
+      for (const alias of mismatched) updateTargetSatellites.add(alias);
+    }
     updateTargetSatellitesInit = true;
     if (mismatched.length > 0) {
       toast(t("发现 {count} 台卫星与主控代码不一致，已勾选，请确认后点击「立即更新」", { count: mismatched.length }));
