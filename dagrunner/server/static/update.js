@@ -62,18 +62,8 @@ function masterCanUpdate() {
 
 function syncDefaultUpdateTargets(status) {
   const satellites = knownSatellites(status);
-  if (!updateTargetSatellitesInit) {
-    // Only pre-check satellites that are already known to have a hash/version mismatch.
-    updateTargetSatellites = new Set(
-      Object.entries(satellites)
-        .filter(([, info]) => satelliteSelectable(info) && (info.hash_matched === false || info.version_mismatch))
-        .map(([alias]) => alias)
-    );
-    updateTargetSatellitesInit = true;
-  }
   for (const alias of [...updateTargetSatellites]) {
-    const satInfo = satellites[alias];
-    if (!satelliteSelectable(satInfo)) {
+    if (!satelliteSelectable(satellites[alias])) {
       updateTargetSatellites.delete(alias);
     }
   }
@@ -87,10 +77,16 @@ function selectedOnlineSatellites(status) {
 }
 
 function toggleUpdateSatellite(alias, checked) {
+  const info = knownSatellites(updateStatus)[alias];
+  if (!satelliteSelectable(info)) {
+    updateTargetSatellites.delete(alias);
+    if (updateModalVisible()) renderUpdateModal(true);
+    return;
+  }
   updateTargetSatellitesTouched = true;
   if (checked) updateTargetSatellites.add(alias);
   else updateTargetSatellites.delete(alias);
-  if (updateModalVisible()) renderUpdateModal();
+  if (updateModalVisible()) renderUpdateModal(true);
 }
 
 function renderVersionBadge(status) {
@@ -477,14 +473,14 @@ function updatePanelMarkup() {
   </div>`;
 }
 
-function renderUpdateModal() {
+function renderUpdateModal(force = false) {
   const existing = document.getElementById("updatePanel");
   const modal = document.getElementById("modal");
   const markup = updatePanelMarkup();
   const blockBackdrop = Boolean(updateStatus?.active || updateApplyingMaster || updateApplyingSatellites || updateMasterRestarting);
   if (existing && modal && !modal.classList.contains("hidden")) {
     modalBackdropClosable = !blockBackdrop;
-    if (markup === lastUpdatePanelMarkup) return;
+    if (!force && markup === lastUpdatePanelMarkup) return;
     lastUpdatePanelMarkup = markup;
     existing.outerHTML = markup;
     return;
@@ -499,10 +495,11 @@ async function openUpdateSettings() {
   updateChecking = true;
   updateUploadedArchive = null;
   updateForceDowngrade = false;
+  updateTargetSatellites.clear();
   updateTargetSatellitesInit = false;
   updateTargetSatellitesTouched = false;
   lastUpdatePanelMarkup = "";
-  renderUpdateModal();
+  renderUpdateModal(true);
   await refreshUpdateStatus(true);
   if (!updateModalVisible()) return;
   await checkBranchUpdate(false);
@@ -516,7 +513,7 @@ function closeUpdateModal() {
 
 async function checkSatellitesConsistency() {
   updateCheckingSatellites = true;
-  if (updateModalVisible()) renderUpdateModal();
+  if (updateModalVisible()) renderUpdateModal(true);
   try {
     const data = await api("/api/update/check-satellites", {
       method: "POST",
@@ -530,14 +527,11 @@ async function checkSatellitesConsistency() {
     const mismatched = Object.entries(data.satellites || {})
       .filter(([, info]) => satelliteSelectable(info) && info.hash_matched === false)
       .map(([alias]) => alias);
-    if (!updateTargetSatellitesTouched) {
-      updateTargetSatellites = new Set(mismatched);
-    } else {
-      for (const alias of mismatched) updateTargetSatellites.add(alias);
-    }
-    updateTargetSatellitesInit = true;
+    // Remove any previously selected satellite that is now up-to-date or non-selectable;
+    // do NOT auto-check satellites — let the user explicitly pick which ones to update.
+    syncDefaultUpdateTargets(updateStatus);
     if (mismatched.length > 0) {
-      toast(t("发现 {count} 台卫星与主控代码不一致，已勾选，请确认后点击「立即更新」", { count: mismatched.length }));
+      toast(t("发现 {count} 台卫星与主控代码不一致，请勾选后点击「更新所选卫星」", { count: mismatched.length }));
     } else {
       toast(t("已检查：在线卫星与主控白名单代码一致"));
     }
@@ -545,7 +539,7 @@ async function checkSatellitesConsistency() {
     toast(e.message, true);
   } finally {
     updateCheckingSatellites = false;
-    if (updateModalVisible()) renderUpdateModal();
+    if (updateModalVisible()) renderUpdateModal(true);
   }
 }
 
