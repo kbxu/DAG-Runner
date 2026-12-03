@@ -777,7 +777,8 @@ details.rv-log-box[open] > .rv-log-head .tf-head-caret { transform: rotate(90deg
 .update-sat-ver { font-size: 11.5px; color: var(--muted); }
 .update-sat-cap { padding: 1px 6px; border-radius: 99px; font-size: 10.5px; font-weight: 600; }
 .update-sat-cap.ok { color: #067647; background: #ecfdf3; }
-.update-sat-cap.no { color: #667085; background: #f2f4f7; }
+.update-sat-cap.no { color: #b42318; background: #fef3f2; }
+.update-sat-cap.pending { color: #667085; background: #f2f4f7; }
 .update-satellite-message { flex: 1 0 100%; color: var(--muted); font-size: 11px; }
 .update-state { padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 700; color: #667085; background: #f2f4f7; }
 .update-state.ready, .update-state.done { color: #067647; background: #ecfdf3; }

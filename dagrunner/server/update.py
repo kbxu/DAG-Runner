@@ -134,21 +134,6 @@ class UpdateService:
             sat_sha = reported_sha or target_sha
             reported_code_hash = str(branch_meta.get("code_hash") or "").strip()
             checked = self._checked_satellite_hashes.get(config.alias)
-            # If the satellite re-registered with a fresh code_hash different from
-            # the cached check result, update the cache immediately so the UI does
-            # not stay stuck on a stale "mismatch" badge after restart.
-            if reported_code_hash and (
-                checked is None or str(checked.get("code_hash") or "") != reported_code_hash
-            ):
-                if master_hash:
-                    checked = {
-                        "code_hash": reported_code_hash,
-                        "version": config.agent_version or "",
-                        "matched": reported_code_hash == master_hash,
-                        "error": "",
-                        "checked_at": _now(),
-                    }
-                    self._checked_satellite_hashes[config.alias] = checked
             sat_code_hash = str(
                 reported_code_hash
                 or (checked or {}).get("code_hash")
@@ -177,6 +162,15 @@ class UpdateService:
                         )
                     )
                     prev["updated"] = _now()
+                    if reported_code_hash and master_hash:
+                        checked = {
+                            "code_hash": reported_code_hash,
+                            "version": config.agent_version or "",
+                            "matched": reported_code_hash == master_hash,
+                            "error": "",
+                            "checked_at": _now(),
+                        }
+                        self._checked_satellite_hashes[config.alias] = checked
                     if isinstance(self._state.get("satellites"), dict) and config.alias in self._state["satellites"]:
                         self._state["satellites"][config.alias] = {
                             **self._state["satellites"][config.alias],
@@ -191,7 +185,7 @@ class UpdateService:
                 prev["state"] = ""
                 prev["message"] = ""
 
-            # 若用户手动执行了「检查卫星一致性」，以白名单代码哈希对比结果为准。
+            # 若用户手动执行了「检查卫星一致性」（或卫星刚完成重启同步），以白名单代码哈希对比结果为准。
             if checked is not None and prev.get("state") not in ("updating", "restarting"):
                 if checked.get("error"):
                     prev["state"] = "failed"
@@ -213,30 +207,6 @@ class UpdateService:
                         prev["message"] = (
                             f"版本不一致（卫星 v{config.agent_version or '未知'} ≠ 主控 v{__version__}），需确认覆盖更新"
                         )
-            elif (
-                is_online
-                and effective_remote
-                and prev.get("state") not in ("updating", "restarting")
-            ):
-                if sat_sha and sat_sha == effective_remote:
-                    prev["state"] = "up_to_date"
-                    prev["message"] = f"本地已是最新 ({sat_sha[:8]})"
-                else:
-                    prev["state"] = "ready"
-                    prev["message"] = (
-                        f"当前 {sat_sha[:8]}，远端 {effective_remote[:8]}，可更新"
-                        if sat_sha
-                        else f"可由主控打包分发同步至最新 ({effective_remote[:8]})"
-                    )
-            elif (
-                is_online
-                and not effective_remote
-                and prev.get("state") not in ("updating", "restarting", "done")
-                and config.agent_version
-                and config.agent_version != __version__
-            ):
-                prev["state"] = "ready"
-                prev["message"] = f"当前 v{config.agent_version}，主控 v{__version__}，可同步更新"
             elif (
                 mismatch_updateable
                 and prev.get("state") not in ("updating", "restarting")
@@ -297,7 +267,9 @@ class UpdateService:
         if self._state.get("state") in ("updating", "restarting"):
             self._state["state"] = "done"
             self._state["message"] = ""
+            self._state["satellites"] = {}
             self._state["updated"] = _now()
+            self._checked_satellite_hashes.clear()
             self._save()
         elif self._state.get("state") == "done" and self._state.get("message"):
             self._state["message"] = ""

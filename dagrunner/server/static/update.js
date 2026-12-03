@@ -40,7 +40,11 @@ function knownSatellites(status) {
 }
 
 function satelliteSelectable(info) {
-  return Boolean(info && (info.online || info.updateable));
+  if (!info || (!info.online && !info.updateable)) return false;
+  if (info.state === "updating" || info.state === "restarting") return false;
+  if (updateUploadedArchive) return true;
+  if (info.version_mismatch) return true;
+  return Boolean(info.hash_checked && info.hash_matched === false);
 }
 
 function masterCanUpdate() {
@@ -198,12 +202,24 @@ function updateSatelliteRows(satellites, busy) {
       } else if (info.hash_matched === false) {
         capBadge = `<span class="update-sat-cap no">${esc(t("代码不一致"))}</span>`;
       }
-    } else if (info.online || isMismatch) {
-      capBadge = `<span class="update-sat-cap ok" title="${esc(t("由主控统一打包分发更新，无需卫星端配置 Git"))}">${esc(isMismatch ? t("待确认更新") : t("支持包分发"))}</span>`;
+    } else if (isMismatch) {
+      capBadge = `<span class="update-sat-cap no" title="${esc(t("版本不一致，勾选后可推送覆盖更新"))}">${esc(t("待确认更新"))}</span>`;
+    } else if (info.online) {
+      capBadge = `<span class="update-sat-cap pending" title="${esc(t("请先点击「检查卫星一致性」进行对比"))}">${esc(t("待检测"))}</span>`;
     }
     const canSelect = satelliteSelectable(info);
     const checked = canSelect && updateTargetSatellites.has(alias);
-    const checkbox = `<label class="update-target-check${canSelect ? "" : " is-disabled"}" title="${canSelect ? esc(t("勾选后需点击确认按钮，由主控打包覆盖该卫星")) : esc(t("离线节点暂无法检查或推送"))}">
+    let checkTitle = t("离线节点暂无法检查或推送");
+    if (canSelect) {
+      checkTitle = t("勾选后点击「更新所选卫星」，由主控打包覆盖该卫星");
+    } else if (info.state === "updating" || info.state === "restarting") {
+      checkTitle = t("卫星正在更新或重启中");
+    } else if (info.hash_checked && info.hash_matched === true) {
+      checkTitle = t("代码已与主控一致，无需更新");
+    } else if (info.online) {
+      checkTitle = t("待检测：请先点击「检查卫星一致性」");
+    }
+    const checkbox = `<label class="update-target-check${canSelect ? "" : " is-disabled"}" title="${esc(checkTitle)}">
       <input type="checkbox"${checked ? " checked" : ""}${!canSelect || busy ? " disabled" : ""} onchange="toggleUpdateSatellite(${jsArg(alias)}, this.checked)">
       <span class="satellite-row-alias">${esc(alias)}</span>
     </label>`;
@@ -581,6 +597,9 @@ async function waitForMasterRestart() {
           if (token !== masterRestartPollToken) return;
           updateMasterRestarting = false;
           updateApplyingMaster = false;
+          updateTargetSatellites.clear();
+          updateTargetSatellitesInit = false;
+          updateTargetSatellitesTouched = false;
           updateStatus = data;
           renderVersionBadge(data);
           if (typeof loadSystemStatus === "function") loadSystemStatus();
@@ -589,7 +608,7 @@ async function waitForMasterRestart() {
             await checkBranchUpdate(false);
             syncSatelliteRestartPoller(updateStatus);
           }
-          toast(t("主控已完成重启（v{ver}），现在可继续更新卫星节点", { ver: data.current_version || "" }));
+          toast(t("主控已完成重启（v{ver}），请点击「检查卫星一致性」后更新卫星节点", { ver: data.current_version || "" }));
           return;
         }
       } else {
