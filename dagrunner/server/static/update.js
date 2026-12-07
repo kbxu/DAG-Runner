@@ -439,10 +439,10 @@ function updatePanelMarkup() {
           ${masterShaHtml}
           ${updateStateBadge(updateMasterRestarting ? "restarting" : data.state)}
         </div>
-        <div class="update-hero-ref mono">git pull · ${esc(branchRefText())}</div>
+        <div class="update-hero-ref mono">${data.branch?.available ? `git pull · ${esc(branchRefText())}` : esc(t("发布包部署 · 支持上传 .zip / .tar.gz 更新"))}</div>
       </div>
       <div class="update-hero-right">
-        <button class="button ghost small" type="button" onclick="checkBranchUpdate(true)"${updateChecking || locked ? " disabled" : ""}>${updateChecking ? esc(t("检查中…")) : esc(t("重新检查"))}</button>
+        ${data.branch?.available ? `<button class="button ghost small" type="button" onclick="checkBranchUpdate(true)"${updateChecking || locked ? " disabled" : ""}>${updateChecking ? esc(t("检查中…")) : esc(t("重新检查"))}</button>` : ""}
         <button class="button small" type="button" onclick="applyMasterUpdate()"${masterReady ? "" : " disabled"}>${esc(masterBtnLabel)}</button>
       </div>
     </div>
