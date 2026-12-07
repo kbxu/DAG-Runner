@@ -26,6 +26,20 @@ class TaskFailure:
 
 
 @dataclass(frozen=True)
+class TaskDetail:
+    task_name: str
+    status: str
+    task_title: str = ""
+    exit_code: int | None = None
+    error_message: str | None = None
+    log_file: str | None = None
+
+    @property
+    def full_name(self) -> str:
+        return self.task_title.strip() or self.task_name
+
+
+@dataclass(frozen=True)
 class WorkflowEvent:
     workflow_name: str
     run_id: str
@@ -34,6 +48,9 @@ class WorkflowEvent:
     error_message: str | None = None
     failed_tasks: tuple[TaskFailure, ...] = ()
     workflow_title: str = ""
+    task_details: tuple[TaskDetail, ...] = ()
+    include_details: bool = False
+    attach_logs: str = "none"
 
     @property
     def display_title(self) -> str:
@@ -60,6 +77,9 @@ class Notifier(ABC):
     Channels implement the hooks they support; the default no-op body keeps
     partial implementations safe.
     """
+
+    def on_workflow_start(self, event: WorkflowEvent) -> None:
+        pass
 
     def on_workflow_success(self, event: WorkflowEvent) -> None:
         pass

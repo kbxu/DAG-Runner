@@ -1549,7 +1549,7 @@ def create_app(
             if channel is None:
                 raise ServiceError(f"第 {idx} 条规则选择了不存在的通知渠道")
             send_on = str(item.get("send_on") or "failure").strip()
-            if send_on not in {"success", "failure", "always"}:
+            if send_on not in {"start", "success", "failure", "always"}:
                 raise ServiceError(f"第 {idx} 条规则的发送时机无效")
             raw_targets = item.get("targets") or []
             if isinstance(raw_targets, str):
@@ -1559,6 +1559,12 @@ def create_app(
                     str(t).strip() for t in raw_targets if str(t).strip()
                 )
             )
+            include_details = bool(item.get("include_details", False))
+            attach_logs = str(item.get("attach_logs") or "none").strip()
+            if channel["channel_type"] != "email":
+                attach_logs = "none"
+            elif attach_logs not in {"none", "failed", "all"}:
+                raise ServiceError(f"第 {idx} 条规则的日志附件选项无效")
             enabled = bool(item.get("enabled", True))
             if channel["channel_type"] == "email" and enabled and not targets:
                 raise ServiceError(f"第 {idx} 条邮件通知规则至少需要填写一个收件邮箱")
@@ -1567,6 +1573,8 @@ def create_app(
                     "channel_id": channel_id,
                     "send_on": send_on,
                     "targets": targets,
+                    "include_details": include_details,
+                    "attach_logs": attach_logs,
                     "enabled": enabled,
                 }
             )

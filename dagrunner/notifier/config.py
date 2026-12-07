@@ -280,6 +280,9 @@ class DatabaseNotifier(Notifier):
     def __init__(self, database):
         self.database = database
 
+    def on_workflow_start(self, event: WorkflowEvent) -> None:
+        self._dispatch(event, "start")
+
     def on_workflow_success(self, event: WorkflowEvent) -> None:
         self._dispatch(event, "success")
 
@@ -310,12 +313,17 @@ class DatabaseNotifier(Notifier):
             if not rule["enabled"]:
                 continue
             send_on = rule["send_on"]
-            if send_on != "always" and send_on != outcome:
+            if outcome == "start":
+                if send_on != "start":
+                    continue
+            elif send_on != "always" and send_on != outcome:
                 continue
             channel = channels.get(rule["channel_id"])
             if not channel:
                 continue
             targets = tuple(rule.get("targets") or ())
+            include_details = bool(rule.get("include_details", False))
+            attach_logs = str(rule.get("attach_logs") or "none").strip()
             try:
                 if channel["channel_type"] == "email":
                     if not targets:
@@ -328,9 +336,14 @@ class DatabaseNotifier(Notifier):
                         recipients=targets,
                         error_message=event.error_message,
                         failed_tasks=event.failed_tasks,
+                        task_details=event.task_details,
+                        include_details=include_details,
+                        attach_logs=attach_logs,
                     )
                     notifier = EmailNotifier(_parse_email_config(channel["config"]))
-                    if outcome == "success":
+                    if outcome == "start":
+                        notifier.on_workflow_start(scoped)
+                    elif outcome == "success":
                         notifier.on_workflow_success(scoped)
                     else:
                         notifier.on_workflow_failed(scoped)
@@ -343,9 +356,13 @@ class DatabaseNotifier(Notifier):
                         recipients=targets,
                         error_message=event.error_message,
                         failed_tasks=event.failed_tasks,
+                        task_details=event.task_details,
+                        include_details=include_details,
                     )
                     notifier = FeishuNotifier(parse_feishu_config(channel["config"]))
-                    if outcome == "success":
+                    if outcome == "start":
+                        notifier.on_workflow_start(scoped)
+                    elif outcome == "success":
                         notifier.on_workflow_success(scoped)
                     else:
                         notifier.on_workflow_failed(scoped)

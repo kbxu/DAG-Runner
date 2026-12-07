@@ -1281,8 +1281,30 @@ function splitWorkflowName(definition) {
   if (value.length > 1 && ((value[0] === '"' && value.endsWith('"')) || (value[0] === "'" && value.endsWith("'")))) value = value.slice(1, -1);
   return {name: value, definition: source.replace(/^name:[^\n]*\n?/m, "")};
 }
-function workflowNameInput(id, value) {
-  return `<label>${t("工作流名称")}<input id="${id}" value="${esc(value)}" placeholder="${t("用于列表和通知显示")}"></label>`;
+function existingWorkflowTagPrefixes() {
+  const counts = new Map();
+  for (const workflow of state.workflows.values()) {
+    for (const tag of extractWorkflowTags(workflow)) {
+      counts.set(tag, (counts.get(tag) || 0) + 1);
+    }
+  }
+  const sorted = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "zh-CN"))
+    .map(([tag]) => tag);
+  const useAscii = currentLanguage === "en";
+  return sorted.map(tag => (useAscii ? `[${tag}]` : `【${tag}】`));
+}
+function workflowTagDatalistHtml(listId) {
+  const options = existingWorkflowTagPrefixes()
+    .map(prefix => `<option value="${esc(prefix)}"></option>`)
+    .join("");
+  return `<datalist id="${listId}">${options}</datalist>`;
+}
+function workflowNameInput(id, value, disabled = "") {
+  const listId = `${id}TagList`;
+  const listAttr = disabled ? "" : ` list="${listId}" autocomplete="off"`;
+  const datalist = disabled ? "" : workflowTagDatalistHtml(listId);
+  return `<label>${t("工作流名称")}<input id="${id}" value="${esc(value)}"${disabled}${listAttr} placeholder="${t("用于列表和通知显示")}">${datalist}</label>`;
 }
 function openWorkflowImportEditor(title, definition, nextId, submitLabel, sourceInfo=null) {
   pendingWorkflowId = nextId;
@@ -1359,7 +1381,7 @@ function openWorkflowFormModal(name, definition, description, readOnly) {
   openModal(title, `<div class="form-stack">
     <div class="form-grid">
       <label>${t("工作流 ID")}<input value="${esc(name)}" readonly></label>
-      <label>${t("工作流名称")}<input id="workflowDisplayName" value="${esc(description || split.name)}"${disabled} placeholder="${t("用于列表和通知显示")}"></label>
+      ${workflowNameInput("workflowDisplayName", description || split.name, disabled)}
     </div>
     <label>${t("运行位置")}<select id="workflowRunner" class="ui-select"${disabled} onchange="onRunnerSelectChange('workflowDefinition', this.value)">${runnerOptions(detectTopLevelRunner(split.definition) || "local")}</select></label>
     <label class="yaml-editor-label">${t("工作流 YAML")}${yamlEditor("workflowDefinition",split.definition,false,readOnly)}</label>
@@ -1609,15 +1631,24 @@ let wfNotifChannels = [];
 function wfNotificationRuleRowHtml(rule, channels) {
   const chOptions = channels.map(ch => `<option value="${esc(ch.id)}"${rule.channel_id === ch.id ? " selected" : ""}>[${ch.channel_type === "feishu" ? "飞书" : "邮箱"}] ${esc(ch.name)}${ch.enabled ? "" : "（已停用）"}</option>`).join("");
   const selectedCh = channels.find(ch => ch.id === rule.channel_id) || channels[0];
-  const placeholder = selectedCh?.channel_type === "feishu" ? "可选：填飞书 user_id（如拼音）/ open_id / all，逗号分隔" : "收件邮箱，逗号或分号分隔";
-  return `<div class="wf-notif-row">
+  const isEmail = selectedCh?.channel_type === "email";
+  const attachLogs = isEmail ? (rule.attach_logs || "none") : "none";
+  const placeholder = isEmail ? "收件邮箱，逗号或分号分隔" : "可选：填飞书 user_id（如拼音）/ open_id / all，逗号分隔";
+  return `<div class="wf-notif-row${isEmail ? " is-email" : ""}">
     <select class="ui-select wf-notif-channel" onchange="onWfNotifChannelChange(this)">${chOptions}</select>
     <select class="ui-select wf-notif-sendon">
+      <option value="start"${rule.send_on === "start" ? " selected" : ""}>开始运行时</option>
       <option value="failure"${rule.send_on === "failure" ? " selected" : ""}>仅失败时</option>
       <option value="success"${rule.send_on === "success" ? " selected" : ""}>仅成功时</option>
       <option value="always"${rule.send_on === "always" ? " selected" : ""}>成功或失败</option>
     </select>
     <input class="wf-notif-targets" type="text" value="${esc((rule.targets || []).join(", "))}" placeholder="${esc(placeholder)}">
+    <select class="ui-select wf-notif-logs${isEmail ? "" : " hidden"}" title="邮件附件打包对应任务日志">
+      <option value="none"${attachLogs === "none" ? " selected" : ""}>不附日志</option>
+      <option value="failed"${attachLogs === "failed" ? " selected" : ""}>仅失败日志</option>
+      <option value="all"${attachLogs === "all" ? " selected" : ""}>全部日志</option>
+    </select>
+    <label class="wf-notif-detail-check" title="勾选后附带任务执行明细（邮件以表格展示，飞书以文字展示）"><input type="checkbox" class="wf-notif-details"${rule.include_details ? " checked" : ""}><span>含明细</span></label>
     <button type="button" class="icon-button wf-notif-del" title="删除规则" onclick="this.closest('.wf-notif-row').remove()">×</button>
   </div>`;
 }
@@ -1625,9 +1656,16 @@ function wfNotificationRuleRowHtml(rule, channels) {
 function onWfNotifChannelChange(select) {
   const row = select.closest(".wf-notif-row");
   const ch = wfNotifChannels.find(item => item.id === select.value);
+  const isEmail = ch?.channel_type === "email";
+  row?.classList.toggle("is-email", isEmail);
   const input = row?.querySelector(".wf-notif-targets");
   if (input) {
-    input.placeholder = ch?.channel_type === "feishu" ? "可选：填飞书 user_id（如拼音）/ open_id / all，逗号分隔" : "收件邮箱，逗号或分号分隔";
+    input.placeholder = isEmail ? "收件邮箱，逗号或分号分隔" : "可选：填飞书 user_id（如拼音）/ open_id / all，逗号分隔";
+  }
+  const logSelect = row?.querySelector(".wf-notif-logs");
+  if (logSelect) {
+    logSelect.classList.toggle("hidden", !isEmail);
+    if (!isEmail) logSelect.value = "none";
   }
 }
 
@@ -1656,7 +1694,7 @@ async function editNotification(name) {
           <div id="wfNotifRules" class="wf-notif-rules">${rules.length ? rules.map(rule => wfNotificationRuleRowHtml(rule, wfNotifChannels)).join("") : '<div class="notif-empty">暂未绑定通知规则，点击上方「＋ 添加规则」配置。</div>'}</div>
           <button class="button" onclick='saveNotification(${jsArg(name)})'>${t("保存通知配置")}</button>
         </div>`;
-    openModal(`${namedId(workflow.description, workflow.name)} · ${t("通知配置")}`, body, true, "compact");
+    openModal(`${namedId(workflow.description, workflow.name)} · ${t("通知配置")}`, body, true, "notif");
   } catch (e) { toast(e.message, true); }
 }
 
@@ -1666,6 +1704,8 @@ async function saveNotification(name) {
     channel_id: row.querySelector(".wf-notif-channel").value,
     send_on: row.querySelector(".wf-notif-sendon").value,
     targets: row.querySelector(".wf-notif-targets").value.split(/[\n,;]+/).map(v => v.trim()).filter(Boolean),
+    include_details: Boolean(row.querySelector(".wf-notif-details")?.checked),
+    attach_logs: row.classList.contains("is-email") ? (row.querySelector(".wf-notif-logs")?.value || "none") : "none",
     enabled: true,
   }));
   try {
@@ -1893,6 +1933,7 @@ function openModal(title, body, closeOnBackdrop=true, size="default") {
   const maximizeButton = document.getElementById("modalMaximize");
   if (maximizeButton) { maximizeButton.textContent = "⤢"; maximizeButton.title = t("全屏"); }
   card.classList.toggle("compact-modal-card", size === "compact");
+  card.classList.toggle("notif-modal-card", size === "notif");
   card.classList.toggle("account-modal-card", size === "account");
   document.getElementById("modalTitle").textContent=title;
   document.getElementById("modalBody").innerHTML=body;

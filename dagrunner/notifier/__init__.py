@@ -9,7 +9,7 @@ the event dataclasses here instead of using ``smtplib`` or webhooks directly.
 """
 from __future__ import annotations
 
-from .base import Notifier, NullNotifier, TaskFailure, WatchdogEvent, WorkflowEvent
+from .base import Notifier, NullNotifier, TaskDetail, TaskFailure, WatchdogEvent, WorkflowEvent
 from .config import (
     DEFAULT_CONFIG_NAMES,
     DatabaseNotifier,
@@ -37,6 +37,7 @@ __all__ = [
     "FeishuNotifier",
     "Notifier",
     "NullNotifier",
+    "TaskDetail",
     "TaskFailure",
     "WatchdogEvent",
     "WorkflowEvent",

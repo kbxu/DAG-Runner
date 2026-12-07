@@ -23,7 +23,7 @@ from ..database import (
 from .executor import TaskExecutor
 from .logger import TaskLogManager
 from .pool import DaemonPool
-from ..notifier import Notifier, NullNotifier, TaskFailure, WorkflowEvent
+from ..notifier import Notifier, NullNotifier, TaskDetail, TaskFailure, WorkflowEvent
 from ..workflow import Workflow, WorkflowError
 
 
@@ -166,6 +166,14 @@ class WorkflowRunner:
                         states,
                         skip_kind="OUTSIDE_SCOPE",
                     )
+            self._notify_workflow(
+                workflow,
+                run_id,
+                "RUNNING",
+                None,
+                order=order,
+                selected=selected,
+            )
             self._run_tasks(
                 workflow,
                 run_id,
@@ -604,37 +612,72 @@ class WorkflowRunner:
         run_id: str,
         status: str,
         error_message: str | None,
+        *,
+        order: list[str] | None = None,
+        selected: set[str] | None = None,
     ) -> None:
         manages_rules = bool(getattr(self.notifier, "manages_rules", False))
         notification = workflow.email_notification
-        if not manages_rules and not notification.should_send(status):
+        if not manages_rules and (status == "RUNNING" or not notification.should_send(status)):
             return
         try:
+            task_rows = self.database.task_states(run_id)
+            ordered_names = order or list(workflow.tasks.keys()) or list(task_rows.keys())
+            details: list[TaskDetail] = []
+            for name in ordered_names:
+                row = task_rows.get(name)
+                if row is None:
+                    continue
+                if selected is not None and name not in selected:
+                    continue
+                if row["skip_kind"] == "OUTSIDE_SCOPE":
+                    continue
+                task_obj = workflow.tasks.get(name)
+                full_title = (task_obj.description if task_obj else "") or row["task_description"] or name
+                details.append(
+                    TaskDetail(
+                        task_name=name,
+                        task_title=full_title,
+                        status=row["status"],
+                        exit_code=row["exit_code"],
+                        error_message=row["error_message"],
+                        log_file=row["log_file"],
+                    )
+                )
             failures = tuple(
                 TaskFailure(
                     task_name=row["task_name"],
                     task_title=(
                         workflow.tasks[row["task_name"]].description
                         if row["task_name"] in workflow.tasks
-                        else ""
+                        else (row["task_description"] or "")
                     ),
                     exit_code=row["exit_code"],
                     error_message=row["error_message"],
                     log_file=row["log_file"],
                 )
-                for row in self.database.task_states(run_id).values()
+                for row in task_rows.values()
                 if row["status"] == "FAILED"
+            )
+            wf_row = self.database.get_workflow(workflow.name)
+            full_wf_title = (
+                (str(wf_row["name"]).strip() if wf_row and wf_row["name"] else "")
+                or (workflow.description or "").strip()
+                or workflow.name
             )
             event = WorkflowEvent(
                 workflow_name=workflow.name,
-                workflow_title=workflow.description or workflow.name,
+                workflow_title=full_wf_title,
                 run_id=run_id,
                 status=status,
                 recipients=notification.recipients,
                 error_message=error_message,
                 failed_tasks=failures,
+                task_details=tuple(details),
             )
-            if status == "SUCCESS":
+            if status == "RUNNING":
+                self.notifier.on_workflow_start(event)
+            elif status == "SUCCESS":
                 self.notifier.on_workflow_success(event)
             else:
                 self.notifier.on_workflow_failed(event)

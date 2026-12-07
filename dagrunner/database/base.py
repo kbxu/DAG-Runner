@@ -507,9 +507,11 @@ SCHEMA: tuple[TableSpec, ...] = (
                 "VARCHAR(16)",
                 not_null=True,
                 default="'failure'",
-                check="send_on IN ('success','failure','always')",
+                check="send_on IN ('start','success','failure','always')",
             ),
             ColumnSpec("targets_json", "TEXT", "TEXT", not_null=True),
+            ColumnSpec("include_details", "INTEGER", "INT", not_null=True, default="0"),
+            ColumnSpec("attach_logs", "TEXT", "VARCHAR(16)", not_null=True, default="'none'"),
             ColumnSpec("enabled", "INTEGER", "INT", not_null=True, default="1"),
         ),
         primary_key=("id",),
@@ -649,6 +651,7 @@ class BaseStateDatabase:
             self._create_schema(connection)
             self._ensure_columns(connection)
             self._migrate_user_workflow_permissions(connection)
+            self._migrate_workflow_notifications(connection)
             self._drop_legacy_tables(connection)
             self._normalize_timestamps(connection)
             self._after_init(connection)
@@ -819,6 +822,53 @@ class BaseStateDatabase:
             else:
                 connection.execute("SET FOREIGN_KEY_CHECKS = 1")
         connection.execute("DROP TABLE user_workflows_legacy")
+
+    def _migrate_workflow_notifications(self, connection: Any) -> None:
+        """旧版 workflow_notifications.send_on CHECK 仅含 success/failure/always，重建以支持 start。"""
+        if self.dialect == "sqlite":
+            row = connection.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='workflow_notifications'"
+            ).fetchone()
+            ddl = str(row[0] or "") if row else ""
+            if not ddl or "'start'" in ddl:
+                return
+            rename = "ALTER TABLE workflow_notifications RENAME TO workflow_notifications_legacy"
+            undo = "ALTER TABLE workflow_notifications_legacy RENAME TO workflow_notifications"
+        else:
+            row = connection.execute("SHOW CREATE TABLE workflow_notifications").fetchone()
+            ddl = str(row[1] or "") if row else ""
+            if not ddl or "'start'" in ddl or "CHECK" not in ddl.upper():
+                return
+            rename = "RENAME TABLE workflow_notifications TO workflow_notifications_legacy"
+            undo = "RENAME TABLE workflow_notifications_legacy TO workflow_notifications"
+        spec = next(table for table in SCHEMA if table.name == "workflow_notifications")
+        if self.dialect == "sqlite":
+            connection.commit()
+            connection.execute("PRAGMA foreign_keys = OFF")
+        else:
+            connection.execute("SET FOREIGN_KEY_CHECKS = 0")
+        connection.execute(rename)
+        try:
+            connection.execute(self._render_create_table(spec))
+            connection.execute(
+                "INSERT INTO workflow_notifications "
+                "(id, workflow_name, channel_id, send_on, targets_json, include_details, attach_logs, enabled) "
+                "SELECT id, workflow_name, channel_id, send_on, targets_json, "
+                "COALESCE(include_details, 0), COALESCE(attach_logs, 'none'), enabled "
+                "FROM workflow_notifications_legacy"
+            )
+            for index in spec.indexes:
+                self._create_index(connection, spec.name, index)
+        except Exception:
+            connection.execute("DROP TABLE IF EXISTS workflow_notifications")
+            connection.execute(undo)
+            raise
+        finally:
+            if self.dialect == "sqlite":
+                connection.execute("PRAGMA foreign_keys = ON")
+            else:
+                connection.execute("SET FOREIGN_KEY_CHECKS = 1")
+        connection.execute("DROP TABLE workflow_notifications_legacy")
 
     @staticmethod
     def _drop_legacy_tables(connection: Any) -> None:
@@ -2034,7 +2084,8 @@ class BaseStateDatabase:
     def list_workflow_notifications(self, workflow_name: str) -> list[dict]:
         with self.connect() as connection:
             rows = connection.execute(
-                """SELECT id, workflow_name, channel_id, send_on, targets_json, enabled
+                """SELECT id, workflow_name, channel_id, send_on, targets_json,
+                          include_details, attach_logs, enabled
                    FROM workflow_notifications WHERE workflow_name = ? ORDER BY id ASC""",
                 (workflow_name,),
             ).fetchall()
@@ -2044,6 +2095,9 @@ class BaseStateDatabase:
                 targets = json.loads(row["targets_json"]) if row["targets_json"] else []
             except (TypeError, ValueError):
                 targets = []
+            attach_logs = str(row["attach_logs"] or "none").strip()
+            if attach_logs not in ("none", "failed", "all"):
+                attach_logs = "none"
             result.append(
                 {
                     "id": row["id"],
@@ -2051,6 +2105,8 @@ class BaseStateDatabase:
                     "channel_id": row["channel_id"],
                     "send_on": row["send_on"],
                     "targets": [str(item) for item in targets if str(item).strip()],
+                    "include_details": bool(row["include_details"]),
+                    "attach_logs": attach_logs,
                     "enabled": bool(row["enabled"]),
                 }
             )
@@ -2070,15 +2126,20 @@ class BaseStateDatabase:
                     for item in (rule.get("targets") or [])
                     if str(item).strip()
                 ]
+                attach_logs = str(rule.get("attach_logs") or "none").strip()
+                if attach_logs not in ("none", "failed", "all"):
+                    attach_logs = "none"
                 connection.execute(
                     """INSERT INTO workflow_notifications
-                       (workflow_name, channel_id, send_on, targets_json, enabled)
-                       VALUES (?, ?, ?, ?, ?)""",
+                       (workflow_name, channel_id, send_on, targets_json, include_details, attach_logs, enabled)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
                     (
                         workflow_name,
                         str(rule["channel_id"]),
                         str(rule.get("send_on") or "failure"),
                         json.dumps(targets, ensure_ascii=False),
+                        1 if rule.get("include_details", False) else 0,
+                        attach_logs,
                         1 if rule.get("enabled", True) else 0,
                     ),
                 )
