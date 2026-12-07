@@ -857,8 +857,6 @@ class BaseStateDatabase:
                 "COALESCE(include_details, 0), COALESCE(attach_logs, 'none'), enabled "
                 "FROM workflow_notifications_legacy"
             )
-            for index in spec.indexes:
-                self._create_index(connection, spec.name, index)
         except Exception:
             connection.execute("DROP TABLE IF EXISTS workflow_notifications")
             connection.execute(undo)
@@ -869,6 +867,7 @@ class BaseStateDatabase:
             else:
                 connection.execute("SET FOREIGN_KEY_CHECKS = 1")
         connection.execute("DROP TABLE workflow_notifications_legacy")
+        self._create_indexes(connection)
 
     @staticmethod
     def _drop_legacy_tables(connection: Any) -> None:

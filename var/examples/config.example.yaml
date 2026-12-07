@@ -25,8 +25,6 @@ db: var/scheduler.db
 logs: var/logs
 threads: 8
 language: zh-CN
-# Optional legacy notifier.yaml path (one-time auto-import into the database on first startup).
-notifier_config: null
 allow_insecure_remote_login: false
 
 # Satellite service (master side, HTTPS). Listens on a dedicated port to accept

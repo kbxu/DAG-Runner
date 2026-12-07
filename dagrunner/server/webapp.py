@@ -347,35 +347,7 @@ def create_app(
     auth = AuthService(database)
     account_service = AccountService(database)
     logs = TaskLogManager(logs_path)
-    notifier_var_dir = state_dir.resolve()
     notifier = DatabaseNotifier(database)
-    # 首次启动平滑迁移：若数据库尚无通知渠道且旧 notifier.yaml 存在，则一次性导入。
-    if not database.list_notification_channels():
-        try:
-            legacy_email = load_email_config(
-                notifier_config_path, var_dir=notifier_var_dir
-            )
-        except ValueError:
-            legacy_email = None
-        if legacy_email is not None:
-            database.upsert_notification_channel(
-                None,
-                name="默认邮箱",
-                channel_type="email",
-                enabled=True,
-                config={
-                    "host": legacy_email.host,
-                    "port": legacy_email.port,
-                    "username": legacy_email.username or "",
-                    "password": legacy_email.password or "",
-                    "from": legacy_email.sender,
-                    "use_ssl": legacy_email.use_ssl,
-                    "starttls": legacy_email.starttls,
-                    "security": "ssl" if legacy_email.use_ssl else "starttls" if legacy_email.starttls else "plain",
-                    "timeout": legacy_email.timeout,
-                    "subject_prefix": legacy_email.subject_prefix,
-                },
-            )
     executions = ExecutionService(
         database, registry, logs, notifier=notifier, satellite_manager=satellite_manager
     )

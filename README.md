@@ -45,10 +45,10 @@ export DAGR_PYTHON=$(which python)
 
 > Windows 复制 `var\examples\config.example.yaml` 与 `var\examples\start.example.bat` 到 `var\`，并设置环境变量 `DAGR_PYTHON` 指向目标 `python.exe`。
 
-### 3. 创建管理员账号
+### 3. 创建 / 重置管理员账号密码
 
 ```bash
-python -m dagrunner.server.auth --generate   # 生成 admin 初始密码（仅显示一次）
+python -m dagrunner.server.auth --generate   # 生成或重置 admin 密码（仅显示一次，忘记密码时可重复执行）
 ```
 
 ### 4. 启动、停止、重启与更新

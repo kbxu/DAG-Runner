@@ -115,7 +115,6 @@ def main(argv: list[str] | None = None) -> int:
     if isinstance(db_config, dict) and config.get("state_dir"):
         db_config = {**db_config, "state_dir": config["state_dir"]}
     logs = Path(config.get("logs", "var/logs"))
-    notifier_config = config.get("notifier_config")
     allow_insecure_remote_login = bool(config.get("allow_insecure_remote_login", False))
     allowed_ips = config.get("allowed_ips") or []
     state_dir = _resolve_state_dir(db_config)
@@ -128,7 +127,6 @@ def main(argv: list[str] | None = None) -> int:
             allow_insecure_remote_login=allow_insecure_remote_login,
             allowed_ips=allowed_ips,
             language=language,
-            notifier_config_path=Path(notifier_config) if notifier_config else None,
             satellite_manager=satellite["manager"] if satellite else None,
             satellite_url=satellite["url"] if satellite else "",
             satellite_port=satellite["port"] if satellite else 7120,

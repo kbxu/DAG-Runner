@@ -45,10 +45,10 @@ export DAGR_PYTHON=$(which python)
 
 > On Windows, copy `var\examples\config.example.yaml` and `var\examples\start.example.bat` into `var\`, and set the `DAGR_PYTHON` environment variable to your target `python.exe`.
 
-### 3. Create the Admin Account
+### 3. Create / Reset the Admin Password
 
 ```bash
-python -m dagrunner.server.auth --generate   # Generates the initial admin password (shown once)
+python -m dagrunner.server.auth --generate   # Generate or reset the admin password (shown once; re-run anytime to reset)
 ```
 
 ### 4. Start, Stop, Restart & Update
