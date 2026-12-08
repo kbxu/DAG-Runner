@@ -114,49 +114,53 @@ class FeishuNotifier(Notifier):
     def _detail_lines(self, event: WorkflowEvent) -> list[str]:
         if not event.include_details or not event.task_details:
             return []
-        lines = ["执行明细："]
-        for item in event.task_details:
-            label = _FEISHU_STATUS_LABELS.get(item.status, item.status)
-            lines.append(f"- {item.full_name}：{label}")
-        return lines
-
-    def on_workflow_start(self, event: WorkflowEvent) -> None:
-        title = f"{self.config.subject_prefix} 工作流开始运行：{event.display_title}"
-        lines = [
-            f"工作流：{event.display_title}",
-            "状态：开始运行",
-            *self._detail_lines(event),
+        return [
+            f"{item.full_name}：{_FEISHU_STATUS_LABELS.get(item.status, item.status)}"
+            for item in event.task_details
         ]
-        self._send_post(title, lines, mentions=event.recipients or self.config.mention_mobiles)
 
-    def on_workflow_success(self, event: WorkflowEvent) -> None:
-        title = f"{self.config.subject_prefix} 工作流成功：{event.display_title}"
-        lines = [
-            f"工作流：{event.display_title}",
-            "状态：成功",
-            *self._detail_lines(event),
-        ]
-        self._send_post(title, lines, mentions=event.recipients or self.config.mention_mobiles)
+    def _title(self, event: WorkflowEvent) -> str:
+        prefix = (self.config.subject_prefix or "").strip()
+        return f"{prefix} {event.display_title}" if prefix else event.display_title
 
-    def on_workflow_failed(self, event: WorkflowEvent) -> None:
-        title = f"{self.config.subject_prefix} 工作流失败：{event.display_title}"
-        lines = [
-            f"工作流：{event.display_title}",
-            "状态：失败",
-        ]
-        if event.error_message:
+    def _workflow_lines(self, event: WorkflowEvent, status_label: str) -> list[str]:
+        details = self._detail_lines(event)
+        status_key = "工作流状态" if details else "状态"
+        lines = [f"{status_key}：{status_label}"]
+        if event.status == "FAILED" and event.error_message:
             lines.append(f"错误信息：{event.error_message}")
-        if event.include_details and event.task_details:
-            lines.extend(self._detail_lines(event))
-        else:
+        if details:
+            lines.extend(details)
+        elif event.status == "FAILED":
             for failure in event.failed_tasks[:5]:
-                detail = f"- {failure.task_title.strip() or failure.task_name}"
+                detail = f"{failure.task_title.strip() or failure.task_name}：失败"
                 if failure.exit_code is not None:
                     detail += f" (exit {failure.exit_code})"
                 if failure.error_message:
-                    detail += f": {failure.error_message}"
+                    detail += f" - {failure.error_message}"
                 lines.append(detail)
-        self._send_post(title, lines, mentions=event.recipients or self.config.mention_mobiles)
+        return lines
+
+    def on_workflow_start(self, event: WorkflowEvent) -> None:
+        self._send_post(
+            self._title(event),
+            self._workflow_lines(event, "开始运行"),
+            mentions=event.recipients or self.config.mention_mobiles,
+        )
+
+    def on_workflow_success(self, event: WorkflowEvent) -> None:
+        self._send_post(
+            self._title(event),
+            self._workflow_lines(event, "成功"),
+            mentions=event.recipients or self.config.mention_mobiles,
+        )
+
+    def on_workflow_failed(self, event: WorkflowEvent) -> None:
+        self._send_post(
+            self._title(event),
+            self._workflow_lines(event, "失败"),
+            mentions=event.recipients or self.config.mention_mobiles,
+        )
 
     def on_watchdog_event(self, event: WatchdogEvent) -> None:
         title = f"{self.config.subject_prefix} WATCHDOG {event.action} ({event.role})"
