@@ -123,6 +123,7 @@ See each submodule's documentation for detailed configuration options, protocols
 | `database` | State storage: SQLite (out of the box) and MySQL 8 backends, plus scheduled archiving of finished runs | [dagrunner/database/README.md](dagrunner/database/README.md) |
 | `notifier` | Notifications: SMTP email and Feishu bot channels stored in the database, with per-workflow alert routing | [dagrunner/notifier/README.md](dagrunner/notifier/README.md) |
 | `tools` | CLI utilities: run/log inspection and workflow import from DolphinScheduler, Windows Task Scheduler, and Crontab | [dagrunner/tools/README.md](dagrunner/tools/README.md) |
+| `mcp` | AI Agent integration: Model Context Protocol (MCP) server exposing workflow inspection, execution, and opt-in authoring tools | [dagrunner/mcp/README.md](dagrunner/mcp/README.md) |
 
 ## Minimal Workflow Example
 

@@ -1091,7 +1091,7 @@ function renderSatelliteSettings() {
     <div class="satellite-global">
       <div class="satellite-global-head"><strong>${t("加密通信")}</strong><span class="form-hint">${t("主程序与卫星版之间使用 HTTPS 加密通信，并通过共享令牌做挑战-响应认证；首次连接自动固定证书指纹，也可以切换到 pinned 模式填写指纹。")}</span></div>
     </div>
-    <div class="satellite-list-head"><strong>${t("卫星节点")}</strong><span class="satellite-row-actions"><button class="button ghost" type="button" onclick="downloadSatelliteCodeBundle()" title="${esc(t("按代码白名单打包下载，配合卫星配置文件即可在新机器直接部署"))}">${t("下载代码")}</button><button class="button ghost" type="button" onclick="addSatellitePanel()" ${locked ? "disabled" : ""}>＋ ${t("新增卫星")}</button></span></div>
+    <div class="satellite-list-head"><strong>${t("卫星节点")}</strong><span class="satellite-row-actions"><button class="button ghost" type="button" onclick="openSatellitePreview()">${t("预览卫星")}</button><button class="button ghost" type="button" onclick="downloadSatelliteCodeBundle()" title="${esc(t("按代码白名单打包下载，配合卫星配置文件即可在新机器直接部署"))}">${t("下载代码")}</button><button class="button ghost" type="button" onclick="addSatellitePanel()" ${locked ? "disabled" : ""}>＋ ${t("新增卫星")}</button></span></div>
     <div id="satelliteList" class="satellite-list">${rows}${editingPanel}${empty}</div>
     <button class="button" onclick="closeModal()">${t("关闭")}</button>
   </div>`, false, "compact");
@@ -1202,6 +1202,273 @@ function downloadSatelliteConfigByAlias(alias) {
 function downloadSatelliteCodeBundle() {
   window.location.href = "/api/satellites/code-bundle";
 }
+
+let satellitePreviewState = null;
+
+function _satellitePreviewDemoItems() {
+  return [
+    { alias: "sat-alpha", name: "Alpha-北京", mode: "auto", status: { status: "online", hostname: "bj-node-01" } },
+    { alias: "sat-beta", name: "Beta-上海", mode: "reverse", status: { status: "online", hostname: "sh-node-02" } },
+    { alias: "sat-gamma", name: "Gamma-深圳", mode: "forward", status: { status: "error", hostname: "sz-node-03" } },
+    { alias: "sat-delta", name: "Delta-备用", mode: "auto", status: { status: "offline", hostname: "hk-node-04" } },
+  ];
+}
+
+function _satelliteSvgIcon(state) {
+  const accent = state === "online" ? "#34d399" : state === "error" ? "#fbbf24" : "#94a3b8";
+  return `<svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <rect x="2" y="9" width="5" height="6" rx="1" fill="#38bdf8" fill-opacity="0.85"/>
+    <rect x="17" y="9" width="5" height="6" rx="1" fill="#38bdf8" fill-opacity="0.85"/>
+    <line x1="7" y1="12" x2="9" y2="12" stroke="#cbd5e1" stroke-width="1.6"/>
+    <line x1="15" y1="12" x2="17" y2="12" stroke="#cbd5e1" stroke-width="1.6"/>
+    <rect x="9" y="8" width="6" height="8" rx="1.6" fill="#e2e8f0"/>
+    <circle cx="12" cy="12" r="1.6" fill="${accent}"/>
+  </svg>`;
+}
+
+function openSatellitePreview(useDemo = false) {
+  const modal = document.getElementById("satellitePreviewModal");
+  const stage = document.getElementById("satellitePreviewStage");
+  const canvas = document.getElementById("satellitePreviewCanvas");
+  const nodesWrap = document.getElementById("satellitePreviewNodes");
+  const summaryEl = document.getElementById("satellitePreviewSummary");
+  const emptyEl = document.getElementById("satellitePreviewEmpty");
+  const demoBtn = document.getElementById("satellitePreviewDemoBtn");
+  if (!modal || !stage || !canvas || !nodesWrap) return;
+
+  stopSatellitePreviewLoop();
+  const realList = Array.isArray(satelliteConfigs) ? satelliteConfigs : [];
+  const demoActive = realList.length === 0 && useDemo;
+  const items = demoActive ? _satellitePreviewDemoItems() : realList;
+
+  if (demoBtn) {
+    demoBtn.classList.toggle("hidden", realList.length > 0);
+    demoBtn.textContent = demoActive ? t("退出演示") : t("演示效果");
+  }
+  if (emptyEl) {
+    emptyEl.classList.toggle("hidden", items.length > 0);
+  }
+  if (summaryEl) {
+    if (demoActive) {
+      summaryEl.textContent = t("演示模式（{count} 台示例卫星）", { count: items.length });
+    } else if (items.length > 0) {
+      const onlineCount = items.filter(s => s.status?.status === "online").length;
+      summaryEl.textContent = t("共 {total} 台，{ok} 台在线", { total: items.length, ok: onlineCount });
+    } else {
+      summaryEl.textContent = "";
+    }
+  }
+
+  modal.classList.remove("hidden");
+
+  const ringCount = items.length <= 2 ? 1 : items.length <= 6 ? 2 : 3;
+  const rings = [];
+  for (let r = 0; r < ringCount; r++) {
+    const ratio = ringCount === 1 ? 0.68 : 0.50 + (r / (ringCount - 1)) * 0.36;
+    const tilt = (r % 2 === 0 ? -1 : 1) * (0.14 + r * 0.08);
+    const flatten = 0.44 + (r % 2) * 0.08;
+    const speed = (0.78 - r * 0.14) * (r % 2 === 0 ? 1 : -1);
+    rings.push({ ratio, tilt, flatten, speed });
+  }
+
+  nodesWrap.innerHTML = "";
+  const bodies = items.map((sat, idx) => {
+    const ringIdx = idx % ringCount;
+    const ring = rings[ringIdx];
+    const siblingsInRing = Math.ceil((items.length - ringIdx) / ringCount);
+    const slotInRing = Math.floor(idx / ringCount);
+    const baseAngle = (slotInRing / Math.max(1, siblingsInRing)) * Math.PI * 2 + ringIdx * 1.1;
+    const state = sat.status?.status === "online" ? "online" : sat.status?.status === "error" ? "error" : "offline";
+    const displayName = (sat.name && sat.name.trim()) ? sat.name.trim() : sat.alias;
+    const statusText = state === "online" ? t("在线") : state === "error" ? t("异常") : t("离线");
+    const tooltipParts = [
+      sat.name && sat.name.trim() && sat.name.trim() !== sat.alias ? `${sat.name.trim()} (${sat.alias})` : sat.alias,
+      statusText,
+      sat.mode || "",
+      sat.status?.hostname || "",
+    ].filter(Boolean);
+
+    const el = document.createElement("div");
+    el.className = `satellite-orbit-node ${state}`;
+    el.title = tooltipParts.join(" · ");
+    el.innerHTML = `<span class="satellite-orbit-icon">${_satelliteSvgIcon(state)}</span><span class="satellite-orbit-label"><i class="sat-dot ${state}"></i><span class="satellite-orbit-name">${esc(displayName)}</span><span class="satellite-orbit-state ${state}">${esc(statusText)}</span></span>`;
+    const body = {
+      sat,
+      state,
+      ring,
+      angle: baseAngle,
+      speed: ring.speed * (state === "offline" ? 0.55 : 1),
+      pulseOffset: (idx * 0.27) % 1,
+      hovered: false,
+      el,
+    };
+    el.addEventListener("mouseenter", () => { body.hovered = true; });
+    el.addEventListener("mouseleave", () => { body.hovered = false; });
+    nodesWrap.appendChild(el);
+    return body;
+  });
+
+  const stars = Array.from({ length: 78 }, (_, i) => ({
+    x: ((Math.sin(i * 127.1 + 1.3) * 43758.5453) % 1 + 1) % 1,
+    y: ((Math.sin(i * 269.5 + 4.7) * 43758.5453) % 1 + 1) % 1,
+    r: 0.6 + (i % 4) * 0.35,
+    phase: i * 0.73,
+    speed: 0.8 + (i % 5) * 0.35,
+    tint: i % 7 === 0 ? "#bae6fd" : i % 11 === 0 ? "#fde68a" : "#ffffff",
+  }));
+
+  const ctx = canvas.getContext("2d");
+  const resize = () => {
+    const rect = stage.getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const width = Math.max(240, Math.round(rect.width));
+    const height = Math.max(220, Math.round(rect.height));
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (satellitePreviewState) {
+      satellitePreviewState.width = width;
+      satellitePreviewState.height = height;
+    }
+  };
+
+  satellitePreviewState = {
+    rafId: 0,
+    lastTime: performance.now(),
+    demoActive,
+    width: 560,
+    height: 380,
+    resize,
+  };
+  resize();
+  window.addEventListener("resize", resize);
+
+  const projectOrbit = (angle, ring, cx, cy, maxRx, maxRy) => {
+    const rx = maxRx * ring.ratio;
+    const ry = Math.min(maxRy * ring.ratio, rx * ring.flatten);
+    const lx = Math.cos(angle) * rx;
+    const ly = Math.sin(angle) * ry;
+    const cosT = Math.cos(ring.tilt);
+    const sinT = Math.sin(ring.tilt);
+    return {
+      x: cx + lx * cosT - ly * sinT,
+      y: cy + lx * sinT + ly * cosT,
+      z: Math.sin(angle),
+    };
+  };
+
+  const frame = (now) => {
+    if (!satellitePreviewState) return;
+    const dt = Math.min(0.05, Math.max(0, (now - satellitePreviewState.lastTime) / 1000));
+    satellitePreviewState.lastTime = now;
+    const tSec = now / 1000;
+    const { width, height } = satellitePreviewState;
+    const cx = width / 2;
+    const cy = height / 2;
+    const maxRx = Math.min(width * 0.34, 195);
+    const maxRy = Math.min(height * 0.39, 148);
+
+    ctx.clearRect(0, 0, width, height);
+
+    // Twinkling stars
+    for (const star of stars) {
+      const alpha = 0.25 + 0.65 * (0.5 + 0.5 * Math.sin(tSec * star.speed + star.phase));
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = star.tint;
+      ctx.beginPath();
+      ctx.arc(star.x * width, star.y * height, star.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    // Draw orbital rings (or a single subtle empty orbit when no satellites)
+    const orbitsToDraw = bodies.length > 0 ? rings : [{ ratio: 0.66, tilt: -0.14, flatten: 0.45 }];
+    for (const ring of orbitsToDraw) {
+      const rx = maxRx * ring.ratio;
+      const ry = Math.min(maxRy * ring.ratio, rx * ring.flatten);
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(ring.tilt);
+      if (bodies.length === 0) ctx.setLineDash([5, 6]);
+      ctx.strokeStyle = "rgba(125, 211, 252, 0.22)";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Update orbiting satellites and draw live pulses for online satellites
+    for (const body of bodies) {
+      if (!body.hovered) body.angle += body.speed * dt;
+      const pos = projectOrbit(body.angle, body.ring, cx, cy, maxRx, maxRy);
+      const depth = (pos.z + 1) / 2; // 0 (back) -> 1 (front)
+      const scale = 0.80 + 0.24 * depth;
+      const baseOpacity = body.state === "offline" ? 0.72 : 1;
+      const opacity = (0.64 + 0.36 * depth) * baseOpacity;
+
+      if (body.state === "online") {
+        ctx.save();
+        ctx.strokeStyle = "rgba(52, 211, 153, 0.16)";
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 5]);
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(pos.x, pos.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        const p = (tSec * 0.85 + body.pulseOffset) % 1;
+        const px = cx + (pos.x - cx) * p;
+        const py = cy + (pos.y - cy) * p;
+        ctx.fillStyle = "rgba(110, 231, 183, 0.85)";
+        ctx.beginPath();
+        ctx.arc(px, py, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      body.el.style.zIndex = pos.z < 0 ? "10" : "30";
+      body.el.style.opacity = opacity.toFixed(3);
+      body.el.style.transform = `translate3d(${pos.x.toFixed(1)}px, ${pos.y.toFixed(1)}px, 0) translate(-11px, -50%) scale(${scale.toFixed(3)})`;
+    }
+
+    satellitePreviewState.rafId = requestAnimationFrame(frame);
+  };
+
+  satellitePreviewState.rafId = requestAnimationFrame(frame);
+}
+
+function toggleSatellitePreviewDemo() {
+  const next = !(satellitePreviewState && satellitePreviewState.demoActive);
+  openSatellitePreview(next);
+}
+
+function stopSatellitePreviewLoop() {
+  if (!satellitePreviewState) return;
+  if (satellitePreviewState.rafId) cancelAnimationFrame(satellitePreviewState.rafId);
+  if (satellitePreviewState.resize) window.removeEventListener("resize", satellitePreviewState.resize);
+  satellitePreviewState = null;
+}
+
+function closeSatellitePreviewModal() {
+  stopSatellitePreviewLoop();
+  const modal = document.getElementById("satellitePreviewModal");
+  if (modal) modal.classList.add("hidden");
+  const nodesWrap = document.getElementById("satellitePreviewNodes");
+  if (nodesWrap) nodesWrap.innerHTML = "";
+}
+
+function closeSatellitePreviewFromBackdrop(event) {
+  if (event.target.id === "satellitePreviewModal") closeSatellitePreviewModal();
+}
+
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape") {
+    const preview = document.getElementById("satellitePreviewModal");
+    if (preview && !preview.classList.contains("hidden")) closeSatellitePreviewModal();
+  }
+});
 
 function setTopLevelRunner(definition, runner) {
   const lines = String(definition ?? "").split(/\r?\n/);
@@ -1940,7 +2207,7 @@ function openModal(title, body, closeOnBackdrop=true, size="default") {
   modal.classList.remove("hidden");
   initWorkflowEditor();
 }
-function closeModal() { disposeWorkflowViewer(); disposeWorkflowEditor(); closeLogModal(); closeTaskRunMenu(); document.getElementById("modal").classList.add("hidden"); }
+function closeModal() { disposeWorkflowViewer(); disposeWorkflowEditor(); closeLogModal(); closeSatellitePreviewModal(); closeTaskRunMenu(); document.getElementById("modal").classList.add("hidden"); }
 function closeModalFromBackdrop(event) { if (event.target.id === "modal" && modalBackdropClosable) closeModal(); }
 function closeLogModal() { logState = null; setLogStatus(""); document.getElementById("logModal").classList.add("hidden"); }
 function closeLogModalFromBackdrop(event) { if (event.target.id === "logModal") closeLogModal(); }

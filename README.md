@@ -123,6 +123,7 @@ python -m dagrunner.satellite --config var/satellite.yaml
 | `database` | 状态存储：SQLite（开箱即用）与 MySQL 8 双后端、终态运行记录定期归档 | [dagrunner/database/README.md](dagrunner/database/README.md) |
 | `notifier` | 告警通知：邮件（SMTP）与飞书自定义机器人，支持多渠道存库配置与失败/恢复分发 | [dagrunner/notifier/README.md](dagrunner/notifier/README.md) |
 | `tools` | 命令行工具：运行记录与日志查询，以及 DolphinScheduler / Windows 计划任务 / Crontab 导入 | [dagrunner/tools/README.md](dagrunner/tools/README.md) |
+| `mcp` | AI Agent 接入：基于 Model Context Protocol (MCP) 暴露工作流观测、执行与受控编排工具 | [dagrunner/mcp/README.md](dagrunner/mcp/README.md) |
 
 ## 工作流示例
 

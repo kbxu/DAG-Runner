@@ -438,8 +438,13 @@ def create_app(
         )
         if request.endpoint in public_endpoints:
             return None
-        token = request.cookies.get(SESSION_COOKIE)
-        context = auth.context(token)
+        auth_header = request.headers.get("Authorization", "").strip()
+        if auth_header.lower().startswith("bearer "):
+            bearer_token = auth_header[7:].strip()
+            context = auth.api_token_context(bearer_token)
+        else:
+            token = request.cookies.get(SESSION_COOKIE)
+            context = auth.context(token)
         if context:
             g.current_user = context["username"]
             g.is_admin = account_service.is_admin(g.current_user)

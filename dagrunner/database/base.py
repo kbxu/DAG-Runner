@@ -379,6 +379,33 @@ SCHEMA: tuple[TableSpec, ...] = (
         indexes=(IndexSpec("idx_auth_sessions_expires_at", ("expires_at",)),),
     ),
     TableSpec(
+        name="api_tokens",
+        columns=(
+            ColumnSpec("token_id", "TEXT", "VARCHAR(64)", not_null=True),
+            ColumnSpec("token_hash", "TEXT", "VARCHAR(255)", not_null=True, unique=True),
+            ColumnSpec("username", "TEXT", "VARCHAR(255)", not_null=True),
+            ColumnSpec("name", "TEXT", "VARCHAR(128)", not_null=True, default="''"),
+            ColumnSpec("created_time", "TEXT", "VARCHAR(64)", not_null=True),
+            ColumnSpec("expires_at", "TEXT", "VARCHAR(64)"),
+            ColumnSpec("last_used_time", "TEXT", "VARCHAR(64)"),
+            ColumnSpec(
+                "revoked",
+                "INTEGER",
+                "INT",
+                not_null=True,
+                default="0",
+                check="revoked IN (0, 1)",
+            ),
+        ),
+        primary_key=("token_id",),
+        foreign_keys=(
+            ForeignKeySpec(
+                ("username",), "users", ("username",), on_delete="CASCADE"
+            ),
+        ),
+        indexes=(IndexSpec("idx_api_tokens_username", ("username",)),),
+    ),
+    TableSpec(
         name="login_attempts",
         columns=(
             ColumnSpec("ip_address", "TEXT", "VARCHAR(64)", not_null=True),
@@ -1109,6 +1136,76 @@ class BaseStateDatabase:
             connection.execute(
                 "DELETE FROM auth_sessions WHERE token_hash = ?", (token_hash,)
             )
+
+    def create_api_token(
+        self,
+        token_id: str,
+        token_hash: str,
+        username: str,
+        *,
+        name: str = "",
+        expires_at: str | None = None,
+    ) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                """INSERT INTO api_tokens
+                       (token_id, token_hash, username, name, created_time, expires_at, revoked)
+                   VALUES (?, ?, ?, ?, ?, ?, 0)""",
+                (token_id, token_hash, username, name, local_now(), expires_at),
+            )
+
+    def get_api_token_context(self, token_hash: str) -> list[Row]:
+        """Load the API token, user and workflow grants in a single query."""
+        with self.connect() as connection:
+            return connection.execute(
+                """SELECT t.token_id, t.token_hash, t.expires_at, t.revoked,
+                          u.username, u.enabled, u.unrestricted,
+                          w.workflow_key, w.permission
+                   FROM api_tokens t
+                   JOIN users u ON u.username = t.username
+                   LEFT JOIN user_workflows w ON w.username = u.username
+                   WHERE t.token_hash = ?""",
+                (token_hash,),
+            ).fetchall()
+
+    def touch_api_token(self, token_hash: str) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                "UPDATE api_tokens SET last_used_time = ? WHERE token_hash = ?",
+                (local_now(), token_hash),
+            )
+
+    def list_api_tokens(self, username: str | None = None) -> list[Row]:
+        with self.connect() as connection:
+            if username is not None:
+                return connection.execute(
+                    """SELECT token_id, username, name, created_time, expires_at, last_used_time, revoked
+                       FROM api_tokens
+                       WHERE username = ?
+                       ORDER BY created_time DESC, token_id""",
+                    (username,),
+                ).fetchall()
+            return connection.execute(
+                """SELECT token_id, username, name, created_time, expires_at, last_used_time, revoked
+                   FROM api_tokens
+                   ORDER BY created_time DESC, token_id"""
+            ).fetchall()
+
+    def revoke_api_token(self, token_id: str) -> bool:
+        with self.connect() as connection:
+            cursor = connection.execute(
+                "UPDATE api_tokens SET revoked = 1 WHERE token_id = ? AND revoked = 0",
+                (token_id,),
+            )
+            return cursor.rowcount == 1
+
+    def delete_api_token(self, token_id: str) -> bool:
+        with self.connect() as connection:
+            cursor = connection.execute(
+                "DELETE FROM api_tokens WHERE token_id = ?",
+                (token_id,),
+            )
+            return cursor.rowcount == 1
 
     def get_login_attempt(self, ip_address: str) -> Row | None:
         with self.connect() as connection:

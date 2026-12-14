@@ -136,6 +136,41 @@
       </div>
     </div>
   </div>
+  <div id="satellitePreviewModal" class="modal satellite-preview-modal hidden" onclick="closeSatellitePreviewFromBackdrop(event)">
+    <div class="modal-card satellite-preview-card" role="dialog" aria-modal="true" aria-labelledby="satellitePreviewTitle">
+      <div class="modal-head">
+        <div class="satellite-preview-title-wrap">
+          <h3 id="satellitePreviewTitle" data-i18n>预览卫星</h3>
+          <span id="satellitePreviewSummary" class="satellite-preview-summary"></span>
+        </div>
+        <div class="modal-head-actions">
+          <button id="satellitePreviewDemoBtn" class="button ghost hidden" type="button" onclick="toggleSatellitePreviewDemo()" data-i18n>演示效果</button>
+          <button class="icon-button" type="button" onclick="closeSatellitePreviewModal()">×</button>
+        </div>
+      </div>
+      <div class="modal-body satellite-preview-body">
+        <div id="satellitePreviewStage" class="satellite-preview-stage">
+          <canvas id="satellitePreviewCanvas" class="satellite-preview-canvas"></canvas>
+          <div class="satellite-preview-planet" aria-hidden="true">
+            <div class="satellite-planet-atmosphere"></div>
+            <div class="satellite-planet-sphere">
+              <div class="satellite-planet-surface"></div>
+              <div class="satellite-planet-shine"></div>
+            </div>
+            <div class="satellite-planet-ring"></div>
+            <span class="satellite-planet-label" data-i18n>主程序</span>
+          </div>
+          <div id="satellitePreviewNodes" class="satellite-preview-nodes"></div>
+          <div id="satellitePreviewEmpty" class="satellite-preview-empty hidden" data-i18n>暂未配置卫星节点</div>
+          <div class="satellite-preview-legend">
+            <span><i class="sat-dot online"></i><span data-i18n>在线</span></span>
+            <span><i class="sat-dot error"></i><span data-i18n>异常</span></span>
+            <span><i class="sat-dot offline"></i><span data-i18n>离线</span></span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
   <div id="deleteConfirmModal" class="modal confirm-modal hidden" onclick="closeDeleteConfirmFromBackdrop(event)">
     <div class="confirm-card" role="alertdialog" aria-modal="true" aria-labelledby="deleteConfirmTitle">
       <h3 id="deleteConfirmTitle"></h3>
