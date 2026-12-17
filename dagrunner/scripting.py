@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
@@ -243,6 +244,39 @@ def windows_console_argv(
     ]
 
 
+_POSIX_SKIP_ENV = frozenset({"_CE_CONDA", "_CE_M", "PYTHONPATH"})
+_POSIX_PROTECTED_PATH_DIRS = frozenset(
+    {"/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/local/bin", "/usr/local/sbin"}
+)
+
+
+def _posix_default_env(environ: Mapping[str, str]) -> dict[str, str]:
+    """Strip inherited conda and PYTHONPATH state from a POSIX environment."""
+    conda_bins: set[str] = set()
+    for name, value in environ.items():
+        if (name == "CONDA_PREFIX" or name.startswith("CONDA_PREFIX_")) and value:
+            prefix = value.rstrip("/")
+            if prefix:
+                bin_dir = f"{prefix}/bin"
+                if bin_dir not in _POSIX_PROTECTED_PATH_DIRS:
+                    conda_bins.add(bin_dir)
+
+    cleaned: dict[str, str] = {}
+    for name, value in environ.items():
+        if name in _POSIX_SKIP_ENV or name.startswith("CONDA"):
+            continue
+        cleaned[name] = value
+
+    if conda_bins and "PATH" in cleaned:
+        kept = [
+            entry
+            for entry in cleaned["PATH"].split(":")
+            if entry.rstrip("/") not in conda_bins
+        ]
+        cleaned["PATH"] = ":".join(kept)
+    return cleaned
+
+
 def default_env() -> dict[str, str]:
     """Return the environment a fresh shell would inherit, ignoring this process.
 
@@ -251,7 +285,7 @@ def default_env() -> dict[str, str]:
     bash directly, so it only includes the persistent system/user variables.
     """
     if os.name != "nt":
-        return os.environ.copy()
+        return _posix_default_env(os.environ)
     import winreg
 
     system_env: dict[str, str] = {}
@@ -303,10 +337,11 @@ def default_env() -> dict[str, str]:
         put("PATH", ";".join(part for part in (sys_path, user_path) if part))
 
     # Runtime-only variables (not persisted in the registry), e.g. SystemRoot,
-    # USERNAME. Skip conda's tweaks and PROMPT, which conda rewrites.
+    # USERNAME. Skip conda's tweaks, PROMPT (which conda rewrites), and
+    # watchdog-injected PYTHONPATH.
     # Identity vars must always reflect the actual running process account
     # (HKLM\...\Environment on Windows Server often stores USERNAME=SYSTEM).
-    skip = {"PROMPT", "_CE_CONDA", "_CE_M"}
+    skip = {"PROMPT", "_CE_CONDA", "_CE_M", "PYTHONPATH"}
     runtime_override = {
         "USERNAME",
         "USERDOMAIN",

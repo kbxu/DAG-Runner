@@ -85,6 +85,7 @@ from .update import (
 from ..version import is_newer
 from ..scripting import (
     append_error,
+    default_env,
     remove_temp_script,
     terminate_process,
     use_windows_task_console,
@@ -97,6 +98,29 @@ TERMINAL = {JOB_SUCCESS, JOB_FAILED, JOB_CANCELLED, JOB_ERROR}
 # After committing an update the master may still run the previous version for
 # a few seconds; keep retrying the reverse channel instead of giving up.
 UPDATE_GRACE_SECONDS = 900
+HEARTBEAT_FAILURE_LIMIT = 3
+
+
+def _log(message: str, *, error: bool = False) -> None:
+    ts = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S")
+    stream = sys.stderr if error else sys.stdout
+    print(f"[{ts}] {message}", file=stream, flush=True)
+
+
+def _close_stream_connection(connection) -> None:
+    """Force-close an SSE HTTPSConnection, unblocking any thread in readline()."""
+    if connection is None:
+        return
+    sock = getattr(connection, "sock", None)
+    if sock is not None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+    try:
+        connection.close()
+    except OSError:
+        pass
 
 
 def _is_timeout_error(exc: BaseException) -> bool:
@@ -486,10 +510,10 @@ class SatelliteAgent:
                     )
                     self._stop.wait(10)
                     continue
-                print(
-                    f"satellite reverse channel unavailable "
+                _log(
+                    f"satellite {self.config.alias!r} reverse channel unavailable "
                     f"({self.config.master_url}): {exc}",
-                    file=sys.stderr,
+                    error=True,
                 )
                 self._stop.wait(
                     5 if self.config.mode == "reverse" else self.config.probe_interval
@@ -521,10 +545,14 @@ class SatelliteAgent:
         )
         mark_update_done(Path.cwd().resolve())
         connection, response = client.open_stream(PATH_STREAM)
+        _log(
+            f"satellite {self.config.alias!r} reverse SSE stream connected "
+            f"to {self.config.master_url}"
+        )
         stop_heartbeat = Event()
         heartbeat = threading.Thread(
             target=self._heartbeat_loop,
-            args=(stop_heartbeat,),
+            args=(stop_heartbeat, connection),
             daemon=True,
             name="satellite-heartbeat",
         )
@@ -543,18 +571,39 @@ class SatelliteAgent:
                     self._handle_code_hash(data)
         finally:
             stop_heartbeat.set()
-            try:
-                connection.close()
-            except OSError:
-                pass
+            _close_stream_connection(connection)
 
-    def _heartbeat_loop(self, stop_event: Event) -> None:
+    def _heartbeat_loop(self, stop_event: Event, connection=None) -> None:
+        failures = 0
         while not stop_event.wait(self.config.heartbeat_interval):
             try:
                 client = self._master_client()
-                client.request("POST", PATH_HEARTBEAT, json_body={})
-            except Exception:
-                pass
+                payload = client.request("POST", PATH_HEARTBEAT, json_body={})
+            except Exception as exc:  # noqa: BLE001
+                failures += 1
+                _log(
+                    f"satellite {self.config.alias!r} heartbeat failed "
+                    f"({failures}/{HEARTBEAT_FAILURE_LIMIT}): {exc}",
+                    error=True,
+                )
+                if failures >= HEARTBEAT_FAILURE_LIMIT:
+                    _log(
+                        f"satellite {self.config.alias!r} heartbeat failed {failures} "
+                        f"times consecutively; closing SSE stream to reconnect",
+                        error=True,
+                    )
+                    _close_stream_connection(connection)
+                    return
+                continue
+            failures = 0
+            if isinstance(payload, dict) and payload.get("stream_active") is False:
+                _log(
+                    f"satellite {self.config.alias!r} heartbeat reports master has "
+                    f"no active stream; closing SSE stream to reconnect",
+                    error=True,
+                )
+                _close_stream_connection(connection)
+                return
 
     def _read_sse(self, response):
         event = "message"
@@ -563,12 +612,21 @@ class SatelliteAgent:
             try:
                 line = response.readline()
             except OSError as exc:
-                # A read timeout is not a dead stream: the master sends pings
-                # every few seconds. Anything else means the stream is gone.
-                if _is_timeout_error(exc):
-                    continue
+                # The master sends SSE pings every 5s, so hitting stream_timeout
+                # (60s) means the connection is half-open/dead and must reconnect.
+                if not self._stop.is_set():
+                    reason = "read timed out" if _is_timeout_error(exc) else f"error: {exc}"
+                    _log(
+                        f"satellite {self.config.alias!r} SSE stream {reason}; reconnecting",
+                        error=True,
+                    )
                 break
             if not line:
+                if not self._stop.is_set():
+                    _log(
+                        f"satellite {self.config.alias!r} SSE stream closed by master (EOF); reconnecting",
+                        error=True,
+                    )
                 break
             text = line.decode("utf-8", "replace").rstrip("\r\n")
             if text == "":
@@ -660,6 +718,7 @@ class SatelliteAgent:
                 title = spec.task_description or spec.task_name
                 process = subprocess.Popen(
                     windows_console_argv(plan.argv, title=title, log_file=job.log_file),
+                    env=default_env(),
                     creationflags=(
                         subprocess.CREATE_NEW_PROCESS_GROUP
                         | subprocess.CREATE_NEW_CONSOLE
@@ -683,6 +742,7 @@ class SatelliteAgent:
                 with job.log_file.open("ab") as output:
                     process = subprocess.Popen(
                         plan.argv,
+                        env=default_env(),
                         stdout=output,
                         stderr=subprocess.STDOUT,
                         start_new_session=os.name != "nt",

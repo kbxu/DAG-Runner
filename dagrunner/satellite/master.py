@@ -15,6 +15,7 @@ import hmac
 import http.client
 import json
 import queue
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -109,6 +110,12 @@ class _StreamState:
 
 
 _TERMINAL = {JOB_SUCCESS, JOB_FAILED, JOB_CANCELLED, JOB_ERROR}
+
+
+def _log(message: str, *, error: bool = False) -> None:
+    ts = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S")
+    stream = sys.stderr if error else sys.stdout
+    print(f"[{ts}] {message}", file=stream, flush=True)
 
 
 def _error_agent_version(exc: SatelliteHttpError) -> str:
@@ -566,6 +573,11 @@ class SatelliteManager:
         if config is None:
             raise SatelliteError(f"satellite {runtime.alias!r} not found")
         if not config.url:
+            _log(
+                f"cannot dispatch job {runtime.job_id} to satellite {runtime.alias!r}: "
+                f"no active channel or URL",
+                error=True,
+            )
             raise SatelliteError(
                 f"satellite {runtime.alias!r} has no active channel or URL"
             )
@@ -760,6 +772,9 @@ class SatelliteManager:
             self._streams[alias] = state
         if old is not None:
             old.queue.put(STREAM_CLOSE)
+            _log(f"satellite {alias!r} SSE stream connected (replacing previous stream)")
+        else:
+            _log(f"satellite {alias!r} SSE stream connected")
         return state
 
     def _drop_stream(self, alias: str, state: _StreamState) -> None:
@@ -769,17 +784,20 @@ class SatelliteManager:
                 del self._streams[alias]
         # A superseded stream must not mark a newer connection as offline.
         if current:
+            _log(f"satellite {alias!r} SSE stream disconnected", error=True)
             self.database.set_satellite_status(
                 alias, "offline", last_error="stream disconnected"
             )
 
-    def _heartbeat(self, alias: str) -> None:
+    def _heartbeat(self, alias: str) -> bool:
         with self._streams_lock:
             state = self._streams.get(alias)
             if state is not None:
                 state.last_seen = time.monotonic()
         if state is not None:
             self.database.set_satellite_status(alias, "online", last_seen=local_now())
+            return True
+        return False
 
     # ------------------------------------------------------------------
     # Monitoring
@@ -816,6 +834,12 @@ class SatelliteManager:
                     stale.append(state)
                     del self._streams[alias]
         for state in stale:
+            elapsed = int(now - state.last_seen)
+            _log(
+                f"satellite {state.alias!r} marked offline: heartbeat timeout "
+                f"({elapsed}s without heartbeat)",
+                error=True,
+            )
             state.queue.put(STREAM_CLOSE)
             self.database.set_satellite_status(
                 state.alias, "offline", last_error="heartbeat timeout"
@@ -832,6 +856,10 @@ class SatelliteManager:
                 continue
             age = self._last_seen_age_seconds(config.last_seen)
             if age is None or age > 15:
+                _log(
+                    f"satellite {config.alias!r} marked offline: stream disconnected",
+                    error=True,
+                )
                 self.database.set_satellite_status(
                     config.alias, "offline", last_error="stream disconnected"
                 )
@@ -957,11 +985,13 @@ def create_satellite_master_app(manager: SatelliteManager) -> Flask:
         if payload.get("code_hash"):
             branch_payload["code_hash"] = str(payload.get("code_hash") or "").strip()
         if agent_version != manager.agent_version:
+            message = manager.version_mismatch_message(agent_version)
+            _log(f"satellite {alias!r} register rejected: {message}", error=True)
             manager.database.set_satellite_status(
                 alias,
                 "offline",
                 last_seen=local_now(),
-                last_error=manager.version_mismatch_message(agent_version),
+                last_error=message,
                 platform=str(payload.get("platform", "") or ""),
                 hostname=str(payload.get("hostname", "") or ""),
                 agent_version=agent_version,
@@ -972,7 +1002,7 @@ def create_satellite_master_app(manager: SatelliteManager) -> Flask:
                 {
                     "ok": False,
                     "error_code": VERSION_MISMATCH,
-                    "error": manager.version_mismatch_message(agent_version),
+                    "error": message,
                     "server_version": manager.agent_version,
                     "agent_version": agent_version,
                     "branch": getattr(manager, "branch_config", {"remote": "origin", "name": "main"}),
@@ -981,6 +1011,11 @@ def create_satellite_master_app(manager: SatelliteManager) -> Flask:
                 }
             ), 409
         manager._approved_updates.pop(alias, None)
+        _log(
+            f"satellite {alias!r} registered "
+            f"(version={agent_version}, host={payload.get('hostname', '')}, "
+            f"platform={payload.get('platform', '')})"
+        )
         manager.database.set_satellite_status(
             alias,
             "online",
@@ -1041,8 +1076,15 @@ def create_satellite_master_app(manager: SatelliteManager) -> Flask:
     @app.post(PATH_HEARTBEAT)
     @require_auth
     def heartbeat():
-        manager._heartbeat(request.headers.get(ALIAS_HEADER, ""))
-        return jsonify({"ok": True})
+        alias = request.headers.get(ALIAS_HEADER, "")
+        active = manager._heartbeat(alias)
+        if not active:
+            _log(
+                f"satellite {alias!r} heartbeat received with no active stream; requesting reconnect",
+                error=True,
+            )
+            return jsonify({"ok": False, "stream_active": False})
+        return jsonify({"ok": True, "stream_active": True})
 
     @app.post(f"{ROUTE_JOB}/chunks")
     @require_auth
